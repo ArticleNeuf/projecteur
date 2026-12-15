@@ -64,6 +64,13 @@
 			);
 			target = A1000000000000000000F306 /* ProjecteurTopShelf */;
 		};
+		A1000000000000000000F391 /* Shared in ProjecteurTopShelf */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				ShelfDestination.swift,
+			);
+			target = A1000000000000000000F306 /* ProjecteurTopShelf */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -85,6 +92,9 @@
 		};
 		A1000000000000000000F202 /* Shared */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A1000000000000000000F391 /* Shared in ProjecteurTopShelf */,
+			);
 			path = Shared;
 			sourceTree = "<group>";
 		};
@@ -247,7 +257,7 @@
 			mainGroup = A1000000000000000000F004;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				A1000000000000000000F410 /* XCRemoteSwiftPackageReference "coulisse" */,
+				A1000000000000000000F410 /* XCLocalSwiftPackageReference "coulisse" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A1000000000000000000F005 /* Products */;
@@ -620,26 +630,22 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCRemoteSwiftPackageReference section */
-		A1000000000000000000F410 /* XCRemoteSwiftPackageReference "coulisse" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/cbrunie/coulisse";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.0.0;
-			};
+/* Begin XCLocalSwiftPackageReference section */
+		A1000000000000000000F410 /* XCLocalSwiftPackageReference "coulisse" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../coulisse;
 		};
-/* End XCRemoteSwiftPackageReference section */
+/* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		A1000000000000000000F411 /* Coulisse */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1000000000000000000F410 /* XCRemoteSwiftPackageReference "coulisse" */;
+			package = A1000000000000000000F410 /* XCLocalSwiftPackageReference "coulisse" */;
 			productName = Coulisse;
 		};
 		A1000000000000000000F412 /* Coulisse */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1000000000000000000F410 /* XCRemoteSwiftPackageReference "coulisse" */;
+			package = A1000000000000000000F410 /* XCLocalSwiftPackageReference "coulisse" */;
 			productName = Coulisse;
 		};
 /* End XCSwiftPackageProductDependency section */

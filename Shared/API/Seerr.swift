@@ -1,43 +1,63 @@
+import Coulisse
 import Foundation
 import SwiftUI
 
-/// Jellyseerr / Overseerr. La connexion se fait avec le compte Jellyfin ; le cookie
-/// `connect.sid` reste dans `HTTPCookieStorage`, les demandes sont donc au nom de l'utilisateur.
-nonisolated struct Seerr {
+/// Chaque connexion Seerr a son propre stockage de cookies. Une tentative pour un autre compte
+/// ne modifie donc pas les demandes du profil actif.
+nonisolated final class Seerr: Sendable {
     let server: URL
+    let cache: ProfileCache
+    private let session: URLSession
+
+    init(server: URL, cache: ProfileCache = ProfileCache(), cookie: String? = nil) {
+        self.server = server
+        self.cache = cache
+        let config = URLSessionConfiguration.ephemeral
+        if let cookie, let domain = server.host(),
+           let saved = HTTPCookie(properties: [.name: "connect.sid", .value: cookie, .domain: domain, .path: "/"]) {
+            config.httpCookieStorage?.setCookie(saved)
+        }
+        session = URLSession(configuration: config)
+    }
+
+    deinit { session.invalidateAndCancel() }
+
+    var cookie: String? {
+        session.configuration.httpCookieStorage?.cookies(for: server)?.first { $0.name == "connect.sid" }?.value
+    }
 
     @concurrent
     func data(_ method: String = "GET", _ path: String, _ query: [String: String] = [:], body: sending Any? = nil) async throws -> Data {
+        try await response(method, path, query, body: body).data
+    }
+
+    @concurrent
+    private func response(_ method: String = "GET", _ path: String, _ query: [String: String] = [:], body: sending Any? = nil) async throws -> CachedResponse {
         var components = URLComponents(url: server.appending(path: "api/v1/" + path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query.map { URLQueryItem(name: $0, value: $1) }.sorted { $0.name < $1.name } }
         // Seerr refuse les caractères que URLComponents laisse passer dans une requête (« ' », « ! »…).
         components.percentEncodedQuery = components.percentEncodedQuery?
             .addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "%=&-._~")))
-        // Comme Jellyfin : les GET se gardent sur l'appareil, pour que Découvrir s'affiche aussitôt.
-        let file = method == "GET" ? Jellyfin.responses.appending(path: "seerr-" + Jellyfin.fileName(components.url?.absoluteString ?? "")) : nil
-        if Jellyfin.fromDisk {
-            guard let file, let saved = try? Data(contentsOf: file) else { throw URLError(.resourceUnavailable) }
-            return saved
-        }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else { throw Jellyfin.Failure.status(code) }
-        if let file {
-            try? FileManager.default.createDirectory(at: Jellyfin.responses, withIntermediateDirectories: true)
-            try? data.write(to: file, options: .atomic)
+        return try await cache.response(for: request, service: "Seerr", fromDisk: CachedLoad.fromDisk) { request in
+            let (data, response) = try await session.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200 ..< 300).contains(code) else { throw Jellyfin.Failure.status(code) }
+            return data
         }
-        return data
     }
+
+    private static let decoder = JSONDecoder()
 
     @concurrent
     func get<T: Decodable>(_ path: String, _ query: [String: String] = [:]) async throws -> T {
-        try JSONDecoder().decode(T.self, from: await data("GET", path, query))
+        let payload = try await response("GET", path, query)
+        return try payload.decode { try Self.decoder.decode(T.self, from: $0) }
     }
 
     func login(username: String, password: String) async throws {
@@ -86,9 +106,96 @@ nonisolated struct Seerr {
     }
     func studio(_ id: Int) async throws -> SeerrCompany { try await get("studio/\(id)") }
 
-    func search(_ query: String) async throws -> [SeerrMedia] {
-        try await (get("search", ["query": query]) as Page).results.filter(\.isMedia)
+    /// La même réponse contient les films, les séries et les personnes.
+    func searchResults(_ query: String) async throws -> SearchResults {
+        try await get("search", ["query": query])
     }
+
+    struct SearchResults: Decodable {
+        private(set) var incomplete = false
+        var media: [SeerrMedia] = []
+        var people: [SeerrPersonHit] = []
+
+        private enum Keys: String, CodingKey { case results, mediaType }
+
+        init(from decoder: Decoder) throws {
+            var results = try decoder.container(keyedBy: Keys.self).nestedUnkeyedContainer(forKey: .results)
+            var titles = Set<String>()
+            var persons = Set<Int>()
+            while !results.isAtEnd {
+                // Avancer avant le décodage pour isoler une ligne mal formée.
+                let item = try results.superDecoder()
+                do {
+                    let type = try item.container(keyedBy: Keys.self).decodeIfPresent(String.self, forKey: .mediaType)
+                    switch type {
+                    case "person":
+                        let hit = try SeerrPersonHit(from: item)
+                        if persons.insert(hit.id).inserted { people.append(hit) }
+                    case "movie", "tv", nil:
+                        let hit = try SeerrMedia(from: item)
+                        if titles.insert(hit.presentationID).inserted { media.append(hit) }
+                    default: continue
+                    }
+                } catch { incomplete = true }
+            }
+            if incomplete, media.isEmpty, people.isEmpty {
+                throw DecodingError.dataCorruptedError(in: results, debugDescription: "Aucun résultat Seerr lisible.")
+            }
+        }
+    }
+
+    /// Les studios dont le nom répond à la recherche, ceux qui ont un logo (les autres sont des
+    /// homonymes obscurs). TMDB les donne sans ordre : les trois premières pages, d'un coup.
+    func searchCompanies(_ query: String) async throws -> (items: [SeerrCompany], incomplete: Bool) {
+        try await Self.companyPages { page in
+            let found: Companies = try await self.get("search/company", ["query": query, "page": String(page)])
+            return found.results.compactMap { hit in
+                hit.logo_path.map { SeerrCompany(id: hit.id, name: hit.name, logoPath: $0) }
+            }
+        }
+    }
+
+    static func companyPages(_ fetch: @escaping @Sendable (Int) async throws -> [SeerrCompany])
+        async throws -> (items: [SeerrCompany], incomplete: Bool) {
+        let pages = await orderedMap([1, 2, 3]) { page in try? await fetch(page) }
+        try Task.checkCancellation()
+        let successful = pages.compactMap { $0 }
+        guard !successful.isEmpty else { throw URLError(.cannotLoadFromNetwork) }
+        var seen = Set<Int>()
+        return (successful.joined().filter { seen.insert($0.id).inserted }, successful.count < pages.count)
+    }
+
+    /// Seerr renvoie ici la réponse de TMDB telle quelle, en snake_case.
+    private struct Companies: Decodable {
+        let results: [Hit]
+        struct Hit: Decodable { let id: Int; let name: String; let logo_path: String? }
+    }
+
+    /// La fiche d'un titre par son identifiant TMDB (`movie` ou `tv`) : un titre de la bibliothèque.
+    /// Un titre du catalogue à ouvrir, connu seulement par son identifiant TMDB.
+    static func media(kind: String, id: Int) -> SeerrMedia? {
+        SeerrMedia(id: id, mediaType: kind)
+    }
+
+    func details(kind: String, id: Int) async throws -> SeerrMedia {
+        var details: SeerrMedia = try await get("\(kind)/\(id)")
+        details.mediaType = kind
+        return details
+    }
+
+    /// Les épisodes d'une saison, même ceux qu'on n'a pas : leur image, leur titre et leur résumé.
+    func season(_ show: Int, _ number: Int) async throws -> [SeerrEpisode] {
+        try await (get("tv/\(show)/season/\(number)") as SeasonPage).episodes ?? []
+    }
+
+    private struct SeasonPage: Decodable { let episodes: [SeerrEpisode]? }
+
+    /// Les volets d'une saga.
+    func collection(_ id: Int) async throws -> [SeerrMedia] {
+        try await (get("collection/\(id)") as Parts).parts.map { var part = $0; part.mediaType = "movie"; return part }
+    }
+
+    private struct Parts: Decodable { let parts: [SeerrMedia] }
 
     func details(_ media: SeerrMedia) async throws -> SeerrMedia {
         var details: SeerrMedia = try await get("\(media.kind)/\(media.id)")
@@ -132,6 +239,17 @@ nonisolated struct SeerrGenre: Decodable, Identifiable, Hashable {
 }
 
 /// Une chaîne (Netflix…) ou un studio (Pixar…).
+/// Un épisode du catalogue (TMDB).
+nonisolated struct SeerrEpisode: Decodable, Identifiable, Hashable {
+    let id: Int
+    let name: String?
+    let overview: String?
+    let episodeNumber: Int?
+    let airDate: String?
+    let stillPath: String?
+    var still: URL? { stillPath.flatMap { URL(string: "https://image.tmdb.org/t/p/w500" + $0) } }
+}
+
 nonisolated struct SeerrCompany: Decodable, Identifiable, Hashable {
     let id: Int
     let name: String
@@ -178,10 +296,36 @@ nonisolated struct SeerrMedia: Decodable, Identifiable, Hashable {
     let contentRatings: ContentRatings?
     let originalTitle: String?
     let originalName: String?
+    /// Une série : son dernier épisode sorti et le prochain annoncé.
+    let lastEpisodeToAir: Episode?
+    let nextEpisodeToAir: Episode?
+    /// Un film : sa saga (« Dune », « Harry Potter »…), pour en voir les autres volets.
+    let collection: Named?
+
+    init(id: Int, mediaType: String?) {
+        self.id = id
+        self.mediaType = mediaType
+        title = nil; name = nil; overview = nil; posterPath = nil; backdropPath = nil
+        releaseDate = nil; firstAirDate = nil; voteAverage = nil; voteCount = nil; popularity = nil
+        character = nil; job = nil; genreIds = nil; mediaInfo = nil; seasons = nil; genres = nil
+        runtime = nil; episodeRunTime = nil; numberOfSeasons = nil; tagline = nil; credits = nil
+        relatedVideos = nil; keywords = nil; productionCompanies = nil; networks = nil
+        watchProviders = nil; releases = nil; contentRatings = nil; originalTitle = nil
+        originalName = nil; lastEpisodeToAir = nil; nextEpisodeToAir = nil; collection = nil
+    }
+
+    struct Episode: Decodable, Hashable {
+        let airDate: String?
+        let seasonNumber: Int?
+        let episodeNumber: Int?
+        let name: String?
+    }
 
     struct Named: Decodable, Hashable {
         let id: Int?
         let name: String
+        /// Le logo d'un studio ou d'une chaîne ; nil pour un genre ou un mot-clé.
+        var logoPath: String? = nil
     }
 
     struct Credits: Decodable, Hashable {
@@ -234,7 +378,13 @@ nonisolated struct SeerrMedia: Decodable, Identifiable, Hashable {
             let dates: [Dated]?
             enum CodingKeys: String, CodingKey { case region = "iso_3166_1", dates = "release_dates" }
         }
-        struct Dated: Decodable, Hashable { let certification: String? }
+        struct Dated: Decodable, Hashable {
+            let certification: String?
+            /// 2 : en salle, en sortie limitée ; 3 : en salle ; au-delà, vidéo, télé…
+            let type: Int?
+            let releaseDate: String?
+            enum CodingKeys: String, CodingKey { case certification, type, releaseDate = "release_date" }
+        }
     }
 
     struct ContentRatings: Decodable, Hashable {
@@ -282,6 +432,8 @@ nonisolated struct SeerrMedia: Decodable, Identifiable, Hashable {
 
     var isMedia: Bool { mediaType == nil || mediaType == "movie" || mediaType == "tv" }
     var kind: String { mediaType ?? (title != nil ? "movie" : "tv") }
+    /// Les films et séries ont des espaces de numérotation distincts dans TMDB.
+    var presentationID: String { "\(kind):\(id)" }
     var displayTitle: String { title ?? name ?? "" }
     var year: String? { (releaseDate ?? firstAirDate).flatMap { $0.count >= 4 ? String($0.prefix(4)) : nil } }
     var status: Int { mediaInfo?.status ?? 1 }
@@ -294,6 +446,12 @@ nonisolated struct SeerrMedia: Decodable, Identifiable, Hashable {
         default: nil
         }
     }
+    /// Le jour de sa sortie en salle dans un pays (« FR ») : « 2026-12-15 ».
+    func theatrical(in region: String) -> String? {
+        releases?.results?.first { $0.region == region }?.dates?
+            .filter { $0.type == 3 || $0.type == 2 }.compactMap { $0.releaseDate.map { String($0.prefix(10)) } }.min()
+    }
+
     /// L'âge conseillé : celui de la France, sinon des États-Unis.
     var certification: String? {
         let movie = ["FR", "US"].lazy.compactMap { region in
@@ -358,6 +516,28 @@ nonisolated struct SeerrRequest: Decodable, Identifiable {
 }
 
 /// Une personne de TMDB, ouverte depuis une fiche du catalogue.
+/// Une personne trouvée par la recherche : son nom, sa photo et son métier.
+nonisolated struct SeerrPersonHit: Decodable, Hashable, Identifiable {
+    let id: Int
+    let mediaType: String?
+    let name: String?
+    let profilePath: String?
+    let knownForDepartment: String?
+    var photo: URL? { profilePath.flatMap { URL(string: "https://image.tmdb.org/t/p/w300" + $0) } }
+
+    /// « Acteur », « Réalisation »…
+    var role: String? {
+        switch knownForDepartment {
+        case "Acting": "Acteur"
+        case "Directing": "Réalisation"
+        case "Writing": "Scénario"
+        case "Production": "Production"
+        case nil: nil
+        default: knownForDepartment
+        }
+    }
+}
+
 nonisolated struct SeerrPerson: Decodable, Hashable {
     let id: Int
     let name: String

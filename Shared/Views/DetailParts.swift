@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 
 // Les pièces des fiches de film et de série, communes à Jellyfin et à Seerr.
 
@@ -60,6 +61,9 @@ struct DetailHero<Actions: View>: View {
     var openCredit: (() -> Void)? = nil
     /// La photo du réalisateur, pour la page d'informations de l'Apple TV.
     var creditPhoto: URL? = nil
+    /// La part de l'écran que prend l'image. Une série en prend moins, comme dans l'app TV : ses
+    /// épisodes se voient dès l'ouverture.
+    var heightRatio: CGFloat = 0.82
     @ViewBuilder var actions: Actions
 
     @State private var expanded = false
@@ -68,17 +72,34 @@ struct DetailHero<Actions: View>: View {
     private var image: URL? { backdrop ?? poster }
 
     var body: some View {
-        if Metrics.wide { wide } else { compact }
+        if Metrics.wide {
+            wide
+                #if !os(tvOS)
+                // La première section (saisons, bandes-annonces…) plus près des informations, comme l'app TV :
+                // l'image s'efface déjà dessous.
+                .padding(.bottom, -Metrics.spacing * 1.5)
+                #endif
+        } else {
+            compact
+        }
     }
+
+    #if os(tvOS)
+    private static var bleed: CGFloat { 0 }
+    private static var fade: CGFloat { 160 }
+    #else
+    /// L'image déborde sous l'en-tête et s'efface lentement derrière les saisons et les rayons :
+    /// coupée au ras des informations, son dégradé s'arrêtait trop tôt.
+    private static var bleed: CGFloat { 160 }
+    private static var fade: CGFloat { 300 }
+    #endif
 
     /// iPad, Mac et Apple TV, comme l'app TV : l'image en grand, et tout l'en-tête aligné en bas à
     /// gauche dessus — titre, genres, boutons, résumé et informations.
     private var wide: some View {
-        Artwork(url: image)
-            .containerRelativeFrame(.vertical) { height, _ in height * 0.82 }
-            .overlay { WideHeroShade() }
-            .mask(LinearGradient(stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
-                                 startPoint: .top, endPoint: .bottom))
+        Color.clear
+            .containerRelativeFrame(.vertical) { height, _ in height * heightRatio }
+            .heroBackdrop(bleed: Self.bleed, fade: Self.fade) { Artwork(url: image).overlay { WideHeroShade() } }
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: 14) {
                     titleView
@@ -94,14 +115,14 @@ struct DetailHero<Actions: View>: View {
                             Text(credit).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
                                 .shadow(color: .black.opacity(0.6), radius: 6)
                         }
-                        .buttonStyle(FocusTextStyle())
+                        .buttonStyle(FocusTextStyle()).pointer()
                         .disabled(openCredit == nil)
                         #else
                         Button { openCredit?() } label: {
                             Text(credit).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
                                 .shadow(color: .black.opacity(0.6), radius: 6)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain).pointer()
                         .disabled(openCredit == nil)
                         #endif
                     }
@@ -114,7 +135,7 @@ struct DetailHero<Actions: View>: View {
                             Text(overview).font(.callout).lineLimit(3).multilineTextAlignment(.leading)
                                 .shadow(color: .black.opacity(0.5), radius: 6)
                         }
-                        .buttonStyle(FocusTextStyle())
+                        .buttonStyle(FocusTextStyle()).pointer()
                         .fullScreenCover(isPresented: $expanded) { infoPage }
                         #if DEBUG
                         // `-debugInfo YES` : la page d'informations ouverte, pour les captures.
@@ -156,7 +177,7 @@ struct DetailHero<Actions: View>: View {
                                 Text(credit).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
                                     .shadow(color: .black.opacity(0.6), radius: 6)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).pointer()
                             .disabled(openCredit == nil)
                         }
                     }
@@ -176,7 +197,7 @@ struct DetailHero<Actions: View>: View {
                         if !expanded {
                             Button("PLUS") { withAnimation { expanded = true } }
                                 .font(.caption.weight(.bold))
-                                .buttonStyle(.glass)
+                                .buttonStyle(.glass).pointer()
                                 .glassLabel()
                                 .controlSize(.small)
                         }
@@ -285,7 +306,7 @@ struct DetailButton: View {
             Label(title, systemImage: symbol).font(.headline).lineLimit(1)
                 .padding(.horizontal, 14).frame(minWidth: 130, minHeight: 34)
         }
-        .buttonStyle(.glass)
+        .buttonStyle(.glass).pointer()
         .glassLabel()
         .controlSize(.large)
     }
@@ -304,7 +325,7 @@ struct RoundButton: View {
             Image(systemName: symbol).font(.headline).frame(width: 34, height: 34)
                 .foregroundStyle(color ?? .white)
         }
-        .buttonStyle(.glass)
+        .buttonStyle(.glass).pointer()
         .buttonBorderShape(.circle)
         .glassLabel()
         .controlSize(.large)
@@ -313,18 +334,66 @@ struct RoundButton: View {
 }
 
 /// Le « ••• » d'un titre Jellyfin : favori, vu et téléchargement en tête, puis les autres actions.
+/// « Suivre » en rond, à côté de « Lire », comme le ✓ de l'app TV : le favori Jellyfin, dont Suivis
+/// guette les nouveaux épisodes (une série) ou le prochain volet (un film d'une saga).
+struct FollowItemButton: View {
+    let item: Item
+    var saga: String? = nil
+    @Environment(\.jellyfin) private var jellyfin
+    @State private var on: Bool?
+
+    var body: some View {
+        let followed = on ?? (item.userData?.isFavorite == true)
+        RoundFollowButton(followed: followed, saga: saga) {
+            on = !followed
+            Task { try? await jellyfin.setFavorite(item.id, !followed) }
+        }
+    }
+}
+
+/// Le rond « + » / « ✓ » lui-même, pour un titre de la bibliothèque comme du catalogue.
+struct RoundFollowButton: View {
+    let followed: Bool
+    var saga: String? = nil
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: followed ? "heart.fill" : "heart").font(.headline.weight(.semibold))
+                #if targetEnvironment(macCatalyst)
+                .foregroundStyle(.white).frame(width: 44, height: 44)
+                .clickableGlass(in: .circle)
+                #else
+                .frame(width: 34, height: 34)
+                #endif
+                .contentTransition(.symbolEffect(.replace))
+        }
+        #if targetEnvironment(macCatalyst)
+        .buttonStyle(.plain).pointer()
+        #else
+        .buttonStyle(.glass).pointer()
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .glassLabel()
+        #endif
+        .accessibilityLabel(followed ? "Ne plus suivre" : saga.map { "Suivre la saga \($0)" } ?? "Suivre la série")
+        #if !os(tvOS)
+        .help(saga.map { followed ? "Saga \($0) suivie : ses prochains volets arrivent dans Suivis" : "Suivre la saga \($0)" }
+              ?? (followed ? "Série suivie : ses nouveaux épisodes arrivent dans Suivis" : "Suivre la série"))
+        #endif
+    }
+}
+
 struct ItemMenuButton: View {
     let item: Item
+    /// Le nom de la saga d'un film : « Suivre la saga Dune ». Sans saga, rien à suivre pour un film.
+    var saga: String? = nil
     @Environment(\.jellyfin) private var jellyfin
 
     var body: some View {
         Menu {
-            // Sur Apple TV, un groupe devient un sous-menu : Suivre et Vu y sont à plat.
-            #if os(tvOS)
+            // À plat : sur Mac, un groupe n'affichait que des icônes, et « Suivre » ne se voyait pas.
             quickActions
-            #else
-            ControlGroup { quickActions }
-            #endif
             if !item.isFolder {
                 Button("Lire depuis le début", systemImage: "arrow.counterclockwise") {
                     PlayerController.play(item, with: jellyfin, fromStart: true)
@@ -345,18 +414,22 @@ struct ItemMenuButton: View {
 
     @ViewBuilder private var quickActions: some View {
         let favorite = item.userData?.isFavorite == true
-        Button(favorite ? "Suivi" : "Suivre", systemImage: favorite ? "heart.fill" : "heart") {
-            Task { try? await jellyfin.setFavorite(item.id, !favorite); refresh() }
+        // Une série : ses nouveaux épisodes ; un film : le prochain volet de sa saga, dans Suivis.
+        if item.type != "Movie" || saga != nil {
+            let what = item.type == "Movie" ? "la saga \(saga ?? "")" : item.type == "Series" ? "la série" : ""
+            Button(favorite ? "Ne plus suivre \(what)" : "Suivre \(what)", systemImage: favorite ? "heart.slash" : "heart") {
+                Task { try? await jellyfin.setFavorite(item.id, !favorite); refresh() }
+            }
         }
         Button(item.played ? "Non vu" : "Vu", systemImage: item.played ? "checkmark.circle.fill" : "checkmark.circle") {
             Task { try? await jellyfin.setPlayed(item.id, !item.played); refresh() }
         }
         #if !os(tvOS)
         if !item.isFolder {
-            if Downloads.shared.entry(item.id) == nil {
-                Button("Télécharger", systemImage: "arrow.down.circle") { Task { await Downloads.shared.start(item, with: jellyfin) } }
+            if let entry = Downloads.shared.entry(item.id, on: jellyfin.server) {
+                Button("Supprimer", systemImage: "trash") { Downloads.shared.delete(entry.id) }
             } else {
-                Button("Supprimer", systemImage: "trash") { Downloads.shared.delete(item.id) }
+                Button("Télécharger", systemImage: "arrow.down.circle") { Task { await Downloads.shared.start(item, with: jellyfin) } }
             }
         }
         #endif
@@ -371,9 +444,9 @@ extension View {
     @ViewBuilder func moreButtonStyle() -> some View {
         #if targetEnvironment(macCatalyst)
         // Sur Mac, le style de bouton dessine le cadre d'un menu natif : le rond est dans `MoreLabel`.
-        menuStyle(.button).buttonStyle(.plain).accessibilityLabel("Actions")
+        menuStyle(.button).buttonStyle(.plain).pointer().accessibilityLabel("Actions")
         #else
-        buttonStyle(.glass)
+        buttonStyle(.glass).pointer()
             .buttonBorderShape(.circle)
             .controlSize(.large)
             .glassLabel()
@@ -388,7 +461,7 @@ struct MoreLabel: View {
         #if targetEnvironment(macCatalyst)
         // Sur Mac, un menu ignore le style de bouton : le rond en verre est dessiné ici, à la hauteur de « Lire ».
         Image(systemName: "ellipsis").font(.headline).foregroundStyle(.white).frame(width: 44, height: 44)
-            .glassEffect(.regular.interactive(), in: .circle)
+            .clickableGlass(in: .circle)
         #else
         Image(systemName: "ellipsis").font(.headline).frame(width: 34, height: 34)
         #endif
@@ -430,7 +503,7 @@ struct CastCard: View {
     var body: some View {
         VStack(spacing: Metrics.cardLift + 6) {
             Button { action?() } label: {
-                Artwork(url: photo)
+                Artwork(url: photo, size: Metrics.poster * 0.85)
                     .frame(width: Metrics.poster * 0.85, height: Metrics.poster * 0.85)
                     .clipShape(.circle)
             }
@@ -453,7 +526,7 @@ struct TrailerCard: View {
 
     var body: some View {
         Button { openURL(url) } label: {
-            Artwork(url: thumbnail)
+            Artwork(url: thumbnail, size: Metrics.landscape * 1.1)
                 .frame(width: Metrics.landscape * 1.1, height: Metrics.landscape * 1.1 * 9 / 16)
                 .overlay {
                     LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
@@ -474,6 +547,86 @@ struct EpisodeCard: View {
     @Environment(\.jellyfin) private var jellyfin
 
     var body: some View {
+        #if os(tvOS)
+        tv
+        #else
+        overlaid
+        #endif
+    }
+
+    #if !os(tvOS)
+    private var overlaid: some View {
+        Button { PlayerController.play(item, with: jellyfin) } label: {
+            EpisodeTile(image: jellyfin.landscape(item), number: item.indexNumber, title: item.title, overview: item.overview,
+                        detail: item.runtime > 0 ? item.runtime.duration : nil, played: item.played, progress: item.progress) {
+                Menu { ItemActions(item: item) } label: {
+                    Image(systemName: "ellipsis").frame(width: 28, height: 20).contentShape(.rect)
+                }
+                .menuStyle(.button).buttonStyle(.plain).pointer().menuIndicator(.hidden)
+            }
+        }
+        .cardButton()
+    }
+    #endif
+}
+
+#if !os(tvOS)
+/// Comme l'app TV d'Apple : l'image en entier, et dessus, sur un voile flou en bas, « ÉPISODE 1 »,
+/// le titre, le résumé en deux lignes, la durée (ou la date) et un bouton à droite.
+struct EpisodeTile<Trailing: View>: View {
+    let image: URL?
+    let number: Int?
+    let title: String
+    let overview: String?
+    var detail: String? = nil
+    var played = false
+    var progress: Double? = nil
+    @ViewBuilder var trailing: Trailing
+
+    static var width: CGFloat { Metrics.wide ? 250 : 230 }
+
+    var body: some View {
+            Artwork(url: image, size: Self.width)
+                .frame(width: Self.width, height: Self.width * 0.8)
+                .overlay(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(number.map { "ÉPISODE \($0)" } ?? "ÉPISODE").font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                        Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(overview ?? " ").font(.caption).foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(2, reservesSpace: true)
+                        HStack(spacing: 8) {
+                            if let detail { Text(detail) }
+                            if played { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                            Spacer()
+                            trailing
+                        }
+                        .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.8))
+                        .frame(minHeight: 20)
+                        .padding(.top, 2)
+                        if let progress { ProgressBar(value: progress).padding(.top, 2) }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background {
+                        // Le bas de l'image flouté et assombri, qui se fond vers le haut.
+                        Rectangle().fill(.ultraThinMaterial)
+                            .overlay(Color.black.opacity(0.25))
+                            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.3)],
+                                                 startPoint: .top, endPoint: .bottom))
+                    }
+                }
+                .clipShape(.rect(cornerRadius: Metrics.corner))
+                .overlay(RoundedRectangle(cornerRadius: Metrics.corner).strokeBorder(.white.opacity(0.1)))
+    }
+}
+#endif
+
+#if os(tvOS)
+/// Sur Apple TV : une carte pleine, sous le focus, l'image en haut et le texte sur le fond.
+extension EpisodeCard {
+    private var tv: some View {
         Button { PlayerController.play(item, with: jellyfin) } label: {
             VStack(alignment: .leading, spacing: 0) {
                 Artwork(url: jellyfin.landscape(item))
@@ -508,6 +661,7 @@ struct EpisodeCard: View {
         .cardButton()
     }
 }
+#endif
 
 /// « À propos » : le titre, les genres et le résumé dans une carte, puis la note TMDB.
 struct AboutShelf: View {
@@ -598,7 +752,7 @@ struct ProvidersList: View {
                 Text("Comment regarder").font(.display(Metrics.shelfTitle, relativeTo: .title3))
                 ForEach(providers, id: \.id) { provider in
                     HStack(spacing: 14) {
-                        Artwork(url: provider.logo).frame(width: 52, height: 52).clipShape(.rect(cornerRadius: 12))
+                        Artwork(url: provider.logo, size: 52).frame(width: 52, height: 52).clipShape(.rect(cornerRadius: 12))
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Disponible sur").font(.caption).foregroundStyle(.secondary)
                             Text(provider.name).font(.headline)
@@ -616,11 +770,25 @@ struct ProvidersList: View {
     }
 }
 
+private enum LongDateCache {
+    static let values = Mutex<[String: String?]>([:])
+}
+
 extension String {
     /// « 2024-03-07T00:00:00Z » ou « 2024-03-07 » en « 7 mars 2024 ».
     var longDate: String? {
         let day = String(prefix(10))
-        guard let date = try? Date(day + "T12:00:00Z", strategy: .iso8601) else { return nil }
-        return date.formatted(date: .long, time: .omitted)
+        if let hit = LongDateCache.values.withLock({ $0[day] }) { return hit }
+        let formatted: String?
+        if let date = try? Date(day + "T12:00:00Z", strategy: .iso8601) {
+            formatted = date.formatted(date: .long, time: .omitted)
+        } else {
+            formatted = nil
+        }
+        LongDateCache.values.withLock { cache in
+            if cache.count > 512 { cache.removeAll(keepingCapacity: true) }
+            cache[day] = formatted
+        }
+        return formatted
     }
 }

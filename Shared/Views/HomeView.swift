@@ -49,6 +49,7 @@ struct HomeView: View {
         #if !os(tvOS)
         // Le titre n'apparaît dans la barre qu'une fois l'en-tête dépassé.
         .titleAfterHeader("Accueil")
+        .floatingBack(false)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         // Comme Platine : le compte et les téléchargements derrière l'avatar ; sur Apple TV, Réglages est un onglet.
         .toolbar {
@@ -70,7 +71,7 @@ struct HomeView: View {
         #endif
         .sheet(isPresented: $settings) {
             NavigationStack {
-                SettingsView().pageBackground().toolbar { ToolbarItem(placement: .confirmationAction) { Button("OK") { settings = false } } }
+                SettingsView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("OK") { settings = false } } }
             }
         }
         #endif
@@ -105,12 +106,16 @@ struct HomeView: View {
         }
     }
 
-    /// Un rayon et ceux des autres profils, sans doublon.
-    private static func together(_ lead: [Item], _ others: [Jellyfin], _ fetch: (Jellyfin) async throws -> [Item]) async -> [Item] {
+    /// Un rayon et ceux des autres profils, sans doublon, chargés en parallèle.
+    private static func together(_ lead: [Item], _ others: [Jellyfin], _ fetch: @escaping @Sendable (Jellyfin) async throws -> [Item]) async -> [Item] {
+        guard !others.isEmpty else { return lead }
+        let batches = await orderedMap(others) { other in
+            (try? await fetch(other)) ?? []
+        }
         var all = lead
         var seen = Set(lead.map(\.id))
-        for other in others {
-            for item in (try? await fetch(other)) ?? [] where seen.insert(item.id).inserted { all.append(item) }
+        for batch in batches {
+            for item in batch where seen.insert(item.id).inserted { all.append(item) }
         }
         return all
     }
@@ -165,14 +170,14 @@ struct PlayButton: View {
     var body: some View {
         if prominent {
             button
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.glassProminent).pointer(loading: item.isFolder && next == nil)
                 .tint(Color.brand)
                 // Le beige du faisceau ne se lit qu'avec un texte sombre.
                 .foregroundStyle(Color.brandContent)
         } else {
             button
                 .font(.headline)
-                .buttonStyle(.glass)
+                .buttonStyle(.glass).pointer(loading: item.isFolder && next == nil)
                 .glassLabel()
                 .controlSize(.large)
         }

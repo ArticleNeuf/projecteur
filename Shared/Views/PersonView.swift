@@ -38,9 +38,15 @@ struct PersonView: View {
                     .mask(LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
                                          startPoint: .top, endPoint: .bottom))
                     .overlay(alignment: .bottomLeading) {
-                        Text(title).font(.display(36, relativeTo: .largeTitle)).lineLimit(2)
-                            .shadow(color: .black.opacity(0.6), radius: 8)
-                            .padding(.horizontal, Metrics.margin)
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(title).font(.display(36, relativeTo: .largeTitle)).lineLimit(2)
+                                .shadow(color: .black.opacity(0.6), radius: 8)
+                            // Ses prochains projets dans Suivis ; il faut son identifiant TMDB, donc Seerr.
+                            if seerr != nil, let tmdbID {
+                                FollowButton(followed: Followed(kind: .person, tmdb: tmdbID, name: title, imagePath: profile?.profilePath))
+                            }
+                        }
+                        .padding(.horizontal, Metrics.margin)
                     }
 
                 if let bio = biography, !bio.isEmpty {
@@ -52,7 +58,7 @@ struct PersonView: View {
                             if !expanded {
                                 Button("PLUS") { withAnimation { expanded = true } }
                                     .font(.caption.weight(.bold))
-                                    .buttonStyle(.glass)
+                                    .buttonStyle(.glass).pointer()
                                     .glassLabel()
                                     .controlSize(.small)
                             }
@@ -86,7 +92,7 @@ struct PersonView: View {
     private func filmography(_ title: String, _ media: [SeerrMedia]) -> some View {
         if !media.isEmpty {
             Shelf(title: title, subtitle: "\(media.filter { $0.status >= 4 }.count) sur \(media.count) dans la bibliothèque") {
-                ForEach(media) { SeerrCard(media: $0) }
+                ForEach(media, id: \.presentationID) { SeerrCard(media: $0) }
             }
         }
     }
@@ -109,7 +115,8 @@ struct PersonView: View {
             if let found = await series { self.series = found }
         }
         guard let seerr, let tmdb = tmdbID else { return }
-        async let profile = person == nil || shown?.overview?.isEmpty != false ? try? seerr.person(tmdb) : nil
+        // Toujours : sa photo TMDB sert aussi à le montrer dans Suivis ; Jellyfin garde la priorité à l'écran.
+        async let profile = try? seerr.person(tmdb)
         async let credits = try? seerr.credits(person: tmdb)
         if let found = await profile { self.profile = found }
         if let found = await credits { self.credits = Self.sorted(found) }

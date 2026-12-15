@@ -20,6 +20,9 @@ struct ProjecteurApp: App {
     }
 
     var body: some Scene {
-        WindowGroup { RootView() }
+        WindowGroup {
+            // Comme sur Apple TV : pas de barre de titre, l'image des en-têtes monte jusqu'en haut de la fenêtre.
+            RootView().macWindowChrome()
+        }
     }
 }

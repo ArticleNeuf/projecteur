@@ -6,7 +6,7 @@ enum PosterGridStrip { static let height = TVGridStrip.height }
 
 /// Une grille d'affiches sur Apple TV : la bibliothèque, Tendances, les chaînes, les studios… La
 /// grille de Coulisse, à la taille des affiches, avec leurs images préchargées.
-struct PosterGridTV<Element: Identifiable, Cell: View>: View {
+struct PosterGridTV<Element: Identifiable & Hashable, Cell: View>: View {
     typealias Toggle = TVGrid<Element, Cell>.Toggle
 
     /// Une section sans titre : la grille d'un seul tenant.
@@ -32,8 +32,24 @@ struct PosterGridTV<Element: Identifiable, Cell: View>: View {
                titleSize: Metrics.shelfTitle, toggle: toggle,
                prefetch: { elements in
                    let urls = elements.compactMap(prefetch)
-                   Task { for url in urls { _ = await ImageLoader.image(url, pixels: pixels) } }
+                   guard !urls.isEmpty else { return }
+                   Task {
+                       await withTaskGroup(of: Void.self) { group in
+                           var next = 0
+                           let limit = min(6, urls.count)
+                           while next < limit {
+                               let url = urls[next]
+                               next += 1
+                               group.addTask { _ = await ImageLoader.image(url, pixels: pixels) }
+                           }
+                           while await group.next() != nil, next < urls.count {
+                               let url = urls[next]
+                               next += 1
+                               group.addTask { _ = await ImageLoader.image(url, pixels: pixels) }
+                           }
+                       }
+                   }
                },
-               reachedEnd: reachedEnd, select: select, cell: cell)
+               presentation: { AnyHashable($0) }, reachedEnd: reachedEnd, select: select, cell: cell)
     }
 }

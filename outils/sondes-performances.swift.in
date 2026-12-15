@@ -1,0 +1,275 @@
+// Ce gabarit est compilé avec les extraits sélectionnés par auditer_performances.py.
+// Les comptes et le stockage sont fictifs. Aucun serveur n’est appelé.
+import Foundation
+import Observation
+import Synchronization
+
+import Coulisse
+
+/*REFRESH*/
+
+// Seules les métadonnées AVFoundation et l'erreur HTTP de Jellyfin sont doublées ici.
+struct Item: Codable { let id: String }
+enum Jellyfin { enum Failure: Error { case status(Int) } }
+
+@MainActor func downloads() throws {
+    typealias Entry = DownloadCatalog.Entry
+    let a = DownloadID.serverKey(URL(string: "https://demo.invalid/a/")!)
+    let b = DownloadID.serverKey(URL(string: "https://demo.invalid/b")!)
+    precondition(a != b && a == DownloadID.serverKey(URL(string: "https://DEMO.invalid/a")!))
+    let catalog = DownloadCatalog((0..<1000).map { Entry(item: Item(id: String($0)), server: a) })
+    let added = Entry(item: Item(id: "nouveau"), server: a, attempt: "essai")
+    let inserted = Atomic(false)
+    let updated = Atomic(false)
+    let removed = Atomic(false)
+    withObservationTracking {
+        _ = catalog.entry(added.id)
+    } onChange: {
+        inserted.store(true, ordering: .relaxed)
+    }
+    catalog.append(added)
+    withObservationTracking {
+        _ = catalog.entry(added.id)
+    } onChange: {
+        updated.store(true, ordering: .relaxed)
+    }
+    let initial = catalog.rebuilds
+    for n in 1...200 { catalog.update("essai") { $0.progress = Double(n) / 200 } }
+    precondition(inserted.load(ordering: .relaxed) && updated.load(ordering: .relaxed))
+    precondition(catalog.rebuilds == initial && catalog.entry(added.id)?.progress == 1)
+    print("Téléchargements · ajout et progression observés · 200 mises à jour ·", catalog.rebuilds - initial, "réindexation")
+    let other = Entry(item: added.item, server: b, attempt: "autre")
+    precondition(catalog.entry(other.id) == nil)
+    catalog.append(other)
+    withObservationTracking {
+        _ = catalog.entry(added.id)
+    } onChange: {
+        removed.store(true, ordering: .relaxed)
+    }
+    _ = catalog.remove(added.id)
+    precondition(removed.load(ordering: .relaxed) && catalog.entry(added.id) == nil)
+    precondition(catalog.entry(other.id)?.token == "autre" && catalog.transfer("essai") == nil)
+    let legacy = try JSONDecoder().decode(Entry.self, from: Data(#"{"item":{"id":"nouveau"},"done":true,"progress":1}"#.utf8))
+    catalog.append(legacy)
+    precondition(legacy.server == nil && !catalog.attach(legacy, to: b))
+    precondition(catalog.attach(legacy, to: a) && catalog.entry(added.id)?.done == true)
+    precondition(catalog.entry(legacy.id) == nil && catalog.entry(other.id)?.done == false)
+    print("Serveurs distincts · suppression et association d’un fichier ancien vérifiées")
+}
+
+enum Credits {
+    /*CREDIT*/
+    /*DIRECTORY*/
+
+    static func check() async throws {
+        let raw = #"{"id":"local","name":"Clara"}"#
+        let artist = try JSONDecoder().decode(LibraryArtist.self, from: Data(raw.utf8))
+        let old = [key("Clara"): ArtistRef(id: "disque", name: "Clara")]
+        let (_, initial) = await index([artist], existing: [:], previous: [:])
+        let (found, repeated) = await index([artist], existing: [:], previous: old)
+        precondition(initial.count == 1 && repeated.count == 1 && found[key("Clara")]?.id == "disque")
+        print("Annuaire · recherches sans puis avec référence disque", initial.count, "→", repeated.count,
+              "· référence retenue", found[key("Clara")]?.id ?? "absente")
+    }
+}
+
+func selections() {
+    func selection(_ favorites: [FollowSelection.Title]?, refresh: Int = 0) -> FollowSelection {
+        FollowSelection(profile: nil, favorites: favorites, shows: [42], sagas: [], refresh: refresh)
+    }
+    precondition(selection(nil) != selection([]) && selection([]) != selection([], refresh: 1))
+    precondition(selection([]).titles == [.init(kind: "tv", tmdb: 42)])
+    precondition(selection([.init(kind: "tv", tmdb: 42), .init(kind: "movie", tmdb: 42)]).titles.count == 2)
+    precondition(PlaybackPosition.resume(115, duration: 120) == 0)
+    precondition(PlaybackPosition.resume(108, duration: 120) == 108)
+    print("Suivis · attente, liste vide et actualisation ont trois clés distinctes")
+}
+
+@MainActor final class Accounts {
+    // Ces remplacements n’accèdent ni au trousseau ni à des comptes réels.
+    enum Keychain { @MainActor static var token: String? }
+    var accounts = ["A", "B"]
+    var current: String? = "A"
+    var previous: String?
+    var revision = UUID()
+    func activate(_ unused: String?, account: String?) { current = account; revision = UUID() }
+    func forget(_ account: String) { accounts.removeAll { $0 == account } }
+    func use(_ account: String) { activate(nil, account: account) }
+    /*LOGOUT*/
+
+    struct DroppedNeedle {
+        let session: Accounts
+        let revision: UUID
+        let status: Int
+        @MainActor func json(_ method: String, _ path: String) async throws -> String {
+            switch status {
+            case 401:
+                session.logout(ifCurrent: revision)
+                throw URLError(.userAuthenticationRequired)
+            case 0: throw URLError(.notConnectedToInternet)
+            case 202: session.use("B")
+            default: break
+            }
+            return ""
+        }
+    }
+
+    static func check() async {
+        for status in [200, 401, 0, 202] {
+            let session = Accounts()
+            let client = DroppedNeedle(session: session, revision: session.revision, status: status)
+            do {
+                try await session.logoutAll(using: client)
+                precondition(status == 200 || status == 202)
+            } catch { precondition(status == 0 || status == 401) }
+            precondition(session.accounts == (status == 0 || status == 202 ? ["A", "B"] : ["B"]))
+            precondition(session.current == (status == 0 ? "A" : "B"))
+        }
+        print("Déconnexion · le compte B est conservé après succès, 401, panne et bascule")
+    }
+}
+
+@MainActor final class Ranking {
+    let store = LibraryDisplayStore<[String]>()
+    var resume: CheckedContinuation<Void, Never>?
+    var genre: String? = "Jazz"
+    var genreAlbums: [String]? = ["Disque"]
+    /*GENRE*/
+
+    func check() async {
+        let first = Task {
+            await store.update {
+                await withCheckedContinuation { resume = $0 }
+                return ["ancien"]
+            }
+        }
+        while resume == nil { await Task.yield() }
+        await store.update { ["nouveau"] }
+        resume?.resume()
+        await first.value
+        precondition(store.value == ["nouveau"])
+        print("Tri · résultat récent conservé après le retour du calcul précédent")
+        let initial = genre
+        choose(genre: "Jazz")
+        precondition(genre == initial && genreAlbums == ["Disque"])
+        print("Même genre, identifiant modifié", initial != genre, "· albums réinitialisés", genreAlbums == nil)
+    }
+}
+
+@MainActor final class RefreshProbe {
+    let coordinator = RefreshCoordinator()
+    var waiting = 0
+    var started = 0
+    var ended = 0
+    var premature = 0
+    var blocked: CheckedContinuation<Void, Never>?
+
+    func check() async {
+        var requests: [Task<Void, Never>] = []
+        await coordinator.run {
+            for _ in 0..<2 {
+                requests.append(Task {
+                    waiting += 1
+                    await coordinator.run {
+                        started += 1
+                        await withCheckedContinuation { blocked = $0 }
+                        ended += 1
+                    }
+                    if ended == 0 { premature += 1 }
+                })
+            }
+            while waiting < 2 { await Task.yield() }
+        }
+        while blocked == nil { await Task.yield() }
+        for _ in 0..<20 { await Task.yield() }
+        blocked?.resume()
+        for request in requests { await request.value }
+        precondition(started == 1 && ended == 1 && premature == 0)
+        print("Relectures partagées", started, "· appelants libérés avant la fin", premature)
+    }
+}
+
+@main struct Probes {
+    static func persistence() async throws {
+        let server = URL(string: "https://demo.invalid/music")!
+        let request = URLRequest(url: server.appending(path: LibraryPath.prefix + "/library/albums"))
+        let valid = #"{"items":[{"id":"a","title":"Été","artist_name":"Muse","cover_available":true}],"next":"c2","total":201}"#
+        let other = valid.replacingOccurrences(of: "201", with: "202")
+        let invalid = #"{"error":{"message":"unavailable"}}"#
+        for scenario in ["témoin", "fichier retiré", "dossier retiré", "réponse mal formée"] {
+            let root = URL(filePath: FileManager.default.currentDirectoryPath).appending(path: UUID().uuidString)
+            func open() -> ProfileCache { ProfileCache(server: server, account: "A", root: root) }
+            let cache = open()
+            func update(_ body: String) async throws -> LocalAlbumPage {
+                let response = try await cache.response(for: request, fromDisk: false) { @Sendable _ in Data(body.utf8) }
+                return try response.decode {
+                    let decoder = JSONDecoder()
+                    decoder.keyDecodingStrategy = .convertFromSnakeCase
+                    return try decoder.decode(LocalAlbumPage.self, from: $0)
+                }
+            }
+            let first = try await update(valid)
+            precondition(first.items.count == 1 && first.total == 201)
+            let manager = FileManager.default
+            let parent = root.appending(path: "profiles")
+            let dir = try manager.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)[0]
+            let file = try manager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)[0]
+            if scenario == "fichier retiré" { try manager.removeItem(at: file) }
+            if scenario == "dossier retiré" { try manager.removeItem(at: dir) }
+            let value = scenario == "réponse mal formée" ? invalid : scenario == "dossier retiré" ? other : valid
+            do {
+                _ = try await update(value)
+                precondition(value != invalid)
+            } catch is DecodingError {
+                precondition(value == invalid)
+            }
+            func inspect(_ reader: ProfileCache) async -> String {
+                guard let response = try? await reader.response(for: request, fromDisk: true, fetch: { @Sendable _ in
+                    throw URLError(.notConnectedToInternet)
+                }) else { return "absent" }
+                return response.data == Data(valid.utf8) ? "total 201" : response.data == Data(other.utf8) ? "total 202" : "enveloppe erreur"
+            }
+            let current = await inspect(cache), reopened = await inspect(open())
+            let expected = scenario == "dossier retiré" ? "total 202" : "total 201"
+            precondition(current == expected && reopened == expected)
+            print("Cache ·", scenario, "· courant", current, "· rouvert", reopened)
+        }
+        let path = try LibraryPath.url(server: server, path: "/me")
+        precondition(path.path == "/music/api/v3/me")
+        print("Platine sous /music ·", path.path)
+    }
+
+    static func search() async throws {
+        func page(_ json: String) throws -> Seerr.SearchResults {
+            try JSONDecoder().decode(Seerr.SearchResults.self, from: Data(json.utf8))
+        }
+        let mixed = try page(#"{"results":[{"mediaType":"movie","id":42},{"mediaType":"tv","id":42},{"mediaType":"movie","id":42}]}"#)
+        precondition(mixed.media.map(\.presentationID) == ["movie:42", "tv:42"])
+        let partial = try page(#"{"results":[{"mediaType":"person","name":"X"},{"mediaType":"movie","id":42},null]}"#)
+        precondition(partial.incomplete && partial.media.count == 1)
+        precondition((try? page(#"{"results":[null]}"#)) == nil)
+        precondition((try? page(#"{"error":42}"#)) == nil)
+        let companies = try await Seerr.companyPages { number in
+            if number == 2 { throw URLError(.timedOut) }
+            return [SeerrCompany(id: number, name: "test", logoPath: nil)]
+        }
+        precondition(companies.incomplete && companies.items.map(\.id) == [1, 3])
+        print("Seerr · film et série distincts · film valide conservé · pages de studios 1 et 3 conservées")
+    }
+
+    @MainActor static func main() async throws {
+        try await persistence()
+        try downloads()
+        await Accounts.check()
+        await Ranking().check()
+        await RefreshProbe().check()
+        selections()
+        try await Credits.check()
+        for space in [" ", "\u{00a0}", "\u{202f}"] {
+            let label = "Clara" + space + "feat." + space + "Laurent"
+            precondition(Credits.main(of: label) == "Clara")
+            print("Crédit U+" + String(space.unicodeScalars.first!.value, radix: 16), "· artiste principal Clara")
+        }
+        try await search()
+    }
+}

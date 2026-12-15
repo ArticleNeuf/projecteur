@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Un rayon de Seerr ouvert en grand : une grille qui se charge page après page.
-struct SeerrList: Hashable {
+nonisolated struct SeerrList: Hashable, Sendable {
     let title: String
     let path: String
     var query: [String: String] = [:]
@@ -15,10 +15,12 @@ struct DiscoverView: View {
     @State private var rows: [String: [SeerrMedia]] = [:]
     @State private var movieGenres: [SeerrGenre] = []
     @State private var tvGenres: [SeerrGenre] = []
+    @State private var genreNames: [Int: String] = [:]
     @State private var networks: [SeerrCompany] = []
     @State private var studios: [SeerrCompany] = []
     @State private var error: String?
     @State private var loaded = false
+    @State private var loadID = UUID()
 
     private struct Row {
         let list: SeerrList
@@ -58,14 +60,14 @@ struct DiscoverView: View {
                 row(Row(list: Self.trendingList, subtitle: "Films et séries du moment"), media: Array(trending.dropFirst(10)))
                 if !networks.isEmpty {
                     Shelf(title: "Parcourir par chaîne", subtitle: "Les séries de chaque plateforme") {
-                        ForEach(networks) { CompanyCard(company: $0, list: SeerrList(title: $0.name, path: "tv/network/\($0.id)")) }
+                        ForEach(networks) { CompanyCard(company: $0, network: true) }
                     }
                 }
                 ForEach(Self.movies, id: \.list.title) { row($0) }
                 genreShelf("Films par genre", movieGenres, kind: "movies")
                 if !studios.isEmpty {
                     Shelf(title: "Parcourir par studio", subtitle: "Les films des grands studios") {
-                        ForEach(studios) { CompanyCard(company: $0, list: SeerrList(title: $0.name, path: "movies/studio/\($0.id)")) }
+                        ForEach(studios) { CompanyCard(company: $0, network: false) }
                     }
                 }
                 ForEach(Self.series, id: \.list.title) { row($0) }
@@ -81,6 +83,7 @@ struct DiscoverView: View {
         // Le titre n'apparaît dans la barre qu'une fois l'en-tête dépassé ; sur Apple TV, il s'écrirait
         // en grand sur l'en-tête, comme nulle part sur l'accueil.
         .titleAfterHeader("Découvrir")
+        .floatingBack(false)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         // Mes demandes, en haut à droite.
         .toolbar {
@@ -93,14 +96,16 @@ struct DiscoverView: View {
             }
         }
         #endif
-        .navigationDestination(for: SeerrList.self) { SeerrGridView(list: $0).pageBackground().compactTitle(pushed: true) }
         .diskFirstTask { await load() }
         .refreshable { await load() }
     }
 
-    /// Les noms de genres, films et séries confondus (TMDB leur donne des identifiants distincts).
-    private var genreNames: [Int: String] {
-        Dictionary((movieGenres + tvGenres).map { ($0.id, $0.name) }) { first, _ in first }
+    private func rebuildGenreNames() {
+        var map: [Int: String] = [:]
+        map.reserveCapacity(movieGenres.count + tvGenres.count)
+        for genre in movieGenres { map[genre.id] = genre.name }
+        for genre in tvGenres where map[genre.id] == nil { map[genre.id] = genre.name }
+        genreNames = map
     }
 
     @ViewBuilder
@@ -108,7 +113,7 @@ struct DiscoverView: View {
         let shown = media ?? rows[row.list.title] ?? []
         if !shown.isEmpty {
             Shelf(title: row.list.title, subtitle: row.subtitle, more: row.list) {
-                ForEach(shown) { SeerrCard(media: $0) }
+                ForEach(shown, id: \.presentationID) { SeerrCard(media: $0) }
             }
         }
     }
@@ -125,49 +130,70 @@ struct DiscoverView: View {
     }
 
     /// Tout en parallèle : chaque rayon s'affiche dès qu'il arrive, un rayon en panne ne bloque pas les autres.
-    /// Tout en parallèle : chaque rayon s'affiche dès qu'il arrive, un rayon en panne ne bloque pas les autres.
-    private func load() async {
-        guard let seerr else { return }
-        let fromDisk = Jellyfin.fromDisk
-        async let trending = seerr.discover("trending").media
-        async let movieGenres = try? seerr.genres("movie")
-        async let tvGenres = try? seerr.genres("tv")
-        async let networks = Self.companies(Self.networkIDs, network: true, in: seerr)
-        async let studios = Self.companies(Self.studioIDs, network: false, in: seerr)
-        do {
-            self.trending = try await trending
-            error = nil
-        } catch is CancellationError {
-            return
-        } catch {
-            if !fromDisk, self.trending.isEmpty { self.error = error.localizedDescription }
-        }
-        await withTaskGroup(of: (String, [SeerrMedia]?).self) { group in
-            for row in Self.movies + Self.series {
-                group.addTask { (row.list.title, try? await seerr.discover(row.list.path, row.list.query).media) }
-            }
-            for await (title, found) in group { if let found { rows[title] = found } }
-        }
-        if let found = await movieGenres { self.movieGenres = found }
-        if let found = await tvGenres { self.tvGenres = found }
-        let companies = await (networks, studios)
-        if !companies.0.isEmpty { self.networks = companies.0 }
-        if !companies.1.isEmpty { self.studios = companies.1 }
-        loaded = !fromDisk || !self.trending.isEmpty
+    private enum Section: Sendable {
+        case trending
+        case row(SeerrList)
+        case genres(String)
+        case network(Int)
+        case studio(Int)
     }
 
-    /// Dans l'ordre de la liste ; ceux que Seerr ne connaît pas sont laissés de côté.
-    @concurrent
-    private static func companies(_ ids: [Int], network: Bool, in seerr: Seerr) async -> [SeerrCompany] {
-        await withTaskGroup(of: (Int, SeerrCompany?).self) { group in
-            for (index, id) in ids.enumerated() {
-                group.addTask { (index, try? await network ? seerr.network(id) : seerr.studio(id)) }
-            }
-            var found: [(Int, SeerrCompany)] = []
-            for await (index, company) in group { if let company { found.append((index, company)) } }
-            return found.sorted { $0.0 < $1.0 }.map(\.1)
-        }
+    private enum Response: Sendable {
+        case titles([SeerrMedia])
+        case genres([SeerrGenre])
+        case company(SeerrCompany)
+        case failure(String)
     }
+
+    private func load() async {
+        guard let seerr, !Task.isCancelled else { return }
+        let ticket = UUID()
+        loadID = ticket
+        let fromDisk = Jellyfin.fromDisk
+        // Une seule file pour le carrousel, les rayons et les logos secondaires.
+        let lines = (Self.movies + Self.series).map { Section.row($0.list) }
+        let jobs: [Section] = [.trending] + lines + [.genres("movie"), .genres("tv")]
+            + Self.networkIDs.map(Section.network) + Self.studioIDs.map(Section.studio)
+
+        var channels: [Int: SeerrCompany] = [:]
+        var companies: [Int: SeerrCompany] = [:]
+        await mapAsCompleted(jobs, limit: 6) { job -> Response in
+            do {
+                switch job {
+                case .trending: return .titles(try await seerr.discover("trending").media)
+                case .row(let list): return .titles(try await seerr.discover(list.path, list.query).media)
+                case .genres(let kind): return .genres(try await seerr.genres(kind))
+                case .network(let id): return .company(try await seerr.network(id))
+                case .studio(let id): return .company(try await seerr.studio(id))
+                }
+            } catch { return .failure(error.localizedDescription) }
+        } apply: { index, response in
+            guard !Task.isCancelled, ticket == loadID, seerr.cache.isValid else { return }
+            switch (jobs[index], response) {
+            case (.trending, .titles(let items)):
+                trending = items
+                error = nil
+            case (.trending, .failure(let message)):
+                if !fromDisk, trending.isEmpty { error = message }
+            case (.row(let list), .titles(let items)): rows[list.title] = items
+            case (.genres(let kind), .genres(let items)):
+                if kind == "movie" { movieGenres = items } else { tvGenres = items }
+                rebuildGenreNames()
+            case (.network(let id), .company(let company)): channels[id] = company
+            case (.studio(let id), .company(let company)): companies[id] = company
+            default: break
+            }
+        }
+        guard !Task.isCancelled, ticket == loadID, seerr.cache.isValid else { return }
+        if !channels.isEmpty { networks = Self.networkIDs.compactMap { channels[$0] } }
+        if !companies.isEmpty { studios = Self.studioIDs.compactMap { companies[$0] } }
+        loaded = !fromDisk || !trending.isEmpty
+    }
+}
+
+private struct SeerrEntry: Identifiable, Hashable {
+    let media: SeerrMedia
+    var id: String { media.presentationID }
 }
 
 /// L'en-tête de Découvrir : le même composant que l'accueil, avec le titre et « En savoir plus ».
@@ -176,7 +202,9 @@ struct SeerrHero: View {
     let genres: [Int: String]
 
     var body: some View {
-        Carousel(items: items) { media, inset in SeerrHeroPage(media: media, genres: genres, inset: inset) }
+        Carousel(items: items.map(SeerrEntry.init)) { entry, inset in
+            SeerrHeroPage(media: entry.media, genres: genres, inset: inset)
+        }
     }
 }
 
@@ -239,22 +267,13 @@ struct GenreCard: View {
     }
 }
 
-/// Une chaîne ou un studio : son logo en blanc sur l'indigo de l'app.
+/// Une chaîne ou un studio : son logo en blanc sur l'indigo de l'app ; ouvre sa fiche.
 struct CompanyCard: View {
     let company: SeerrCompany
-    let list: SeerrList
+    let network: Bool
 
     var body: some View {
-        NavigationLink(value: list) {
-            ZStack {
-                Color.base300
-                LogoImage(url: company.logo, maxPixels: 600) { Text(company.name).font(.headline) }
-                .padding(Metrics.landscape * 0.12)
-            }
-            .frame(width: Metrics.landscape * 0.8, height: Metrics.landscape * 0.42)
-            .clipShape(.rect(cornerRadius: Metrics.corner))
-            .overlay(RoundedRectangle(cornerRadius: Metrics.corner).strokeBorder(.white.opacity(0.08)))
-        }
+        NavigationLink(value: StudioRoute(id: company.id, name: company.name, network: network)) { CompanyLogo(company: company) }
         .cardButton()
         .accessibilityLabel(company.name)
     }
@@ -265,17 +284,39 @@ struct SeerrGridView: View {
     let list: SeerrList
     @Environment(\.seerr) private var seerr
     @Environment(\.openItem) private var open
-    @State private var media: [SeerrMedia] = []
+    private typealias Entry = SeerrEntry
+    @State private var entries: [Entry] = []
+    @State private var pageError: String?
+    @State private var paused = false
+    private var media: [SeerrMedia] { entries.map(\.media) }
     @State private var page = 0
     @State private var pages = 1
     @State private var loading = false
 
     var body: some View {
-        #if os(tvOS)
-        tv
-        #else
-        grid
-        #endif
+        Group {
+            if seerr == nil {
+                ContentUnavailableView("Seerr indisponible", systemImage: "network.slash")
+            } else if entries.isEmpty, pageError != nil || paused {
+                Color.clear
+            } else if entries.isEmpty, page > 0, page >= pages {
+                ContentUnavailableView("Aucun résultat", systemImage: "film")
+            } else {
+                #if os(tvOS)
+                tv
+                #else
+                grid
+                #endif
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if paused {
+                Button("Charger la suite") { Task { await more(retry: true) } }
+                    .buttonStyle(.borderedProminent).padding()
+            }
+        }
+        .collectionFailure(pageError, hasContent: !entries.isEmpty) { await more(retry: true) }
+        .task { if entries.isEmpty { await more() } }
     }
 
     #if os(tvOS)
@@ -285,50 +326,52 @@ struct SeerrGridView: View {
 
     private static let poster: CGFloat = 186
 
-    private var shown: [SeerrMedia] {
-        media.filter { (kind == nil || $0.kind == kind) && (genre == nil || $0.genreIds?.contains(genre!) == true) }
+    private var shown: [Entry] {
+        entries.filter { entry in
+            (kind == nil || entry.media.kind == kind) && (genre.map { entry.media.genreIds?.contains($0) == true } ?? true)
+        }
     }
 
     /// Comme Films et Séries : les filtres à gauche (films ou séries quand la liste mêle les deux, puis
     /// les genres présents), la grille à droite, qui charge la page suivante en arrivant au bout.
     private var tv: some View {
-        FilterPage {
-                let kinds = Set(media.map(\.kind))
-                Button { kind = nil; genre = nil } label: {
-                    FilterRow(title: "Tout", symbol: "square.grid.2x2") { check(kind == nil && genre == nil) }
-                }
-                if kinds.count > 1 {
-                    Button { kind = "movie"; genre = nil } label: { FilterRow(title: "Films", symbol: "film") { check(kind == "movie") } }
-                    Button { kind = "tv"; genre = nil } label: { FilterRow(title: "Séries", symbol: "tv") { check(kind == "tv") } }
-                }
-                let genres = Array(Set(media.flatMap { $0.genreIds ?? [] })).compactMap { id in genreNames[id].map { (id, $0) } }
-                    .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
-                if !genres.isEmpty {
-                    Section {
-                        ForEach(genres, id: \.0) { id, name in
-                            Button { genre = id } label: {
-                                FilterRow(title: name, symbol: LibraryView.symbol(genre: name)) { check(genre == id) }
-                            }
+        TVFilterPage {
+            let kinds = Set(media.map(\.kind))
+            Button { kind = nil; genre = nil } label: {
+                FilterRow(title: "Tout", symbol: "square.grid.2x2") { check(kind == nil && genre == nil) }
+            }
+            if kinds.count > 1 {
+                Button { kind = "movie"; genre = nil } label: { FilterRow(title: "Films", symbol: "film") { check(kind == "movie") } }
+                Button { kind = "tv"; genre = nil } label: { FilterRow(title: "Séries", symbol: "tv") { check(kind == "tv") } }
+            }
+            let genres = Array(Set(media.flatMap { $0.genreIds ?? [] })).compactMap { id in genreNames[id].map { (id, $0) } }
+                .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+            if !genres.isEmpty {
+                Section {
+                    ForEach(genres, id: \.0) { id, name in
+                        Button { genre = id } label: {
+                            FilterRow(title: name, symbol: LibraryView.symbol(genre: name)) { check(genre == id) }
                         }
-                    } header: {
-                        SectionTitle("Genres").padding(.top, 20).padding(.bottom, 6).padding(.leading, -11)
                     }
+                } header: {
+                    FilterTitle("Genres")
                 }
-            } content: {
+            }
+        } content: {
             Group {
-                if media.isEmpty {
+                if entries.isEmpty {
                     ScrollView { SkeletonGrid(count: 24).padding(.vertical) }
+                } else if shown.isEmpty {
+                    CollectionStatus.filtered { genre = nil; kind = nil }
                 } else {
-                    PosterGridTV(sections: [(nil, shown)], size: Self.poster, prefetch: { $0.poster },
-                                 reachedEnd: { Task { await more() } }, select: { open($0) }) { item, focused in
-                        SeerrCard(media: item, size: Self.poster, focused: focused)
+                    PosterGridTV(sections: [(nil, shown)], size: Self.poster, prefetch: { $0.media.poster },
+                                 reachedEnd: { Task { await more() } }, select: { open($0.media) }) { item, focused in
+                        SeerrCard(media: item.media, size: Self.poster, focused: focused)
                     }
                     .padding(.top, -PosterGridStrip.height)
                 }
             }
-            .padding(.leading, -20)
         }
-        .task { if media.isEmpty { await more() } }
         .task {
             guard let seerr else { return }
             async let movies = try? seerr.genres("movie")
@@ -344,28 +387,48 @@ struct SeerrGridView: View {
 
     private var grid: some View {
         ScrollView {
-            LazyVGrid(columns: PosterGrid.columns, spacing: Metrics.spacing * 1.5) {
-                ForEach(media) { item in
-                    SeerrCard(media: item).onAppear { if item.id == media.last?.id { Task { await more() } } }
+            MediaGrid(layout: PosterGrid.layout()) {
+                ForEach(entries) { item in
+                    SeerrCard(media: item.media).onAppear { if item.id == entries.last?.id { Task { await more() } } }
                 }
             }
-            .padding(.horizontal, Metrics.margin)
             .padding(.vertical)
             if loading { ProgressView().frame(maxWidth: .infinity).padding() }
         }
         .navigationTitle(list.title)
-        .task { if media.isEmpty { await more() } }
     }
 
-    private func more() async {
-        guard let seerr, !loading, page < pages else { return }
+    private func more(retry: Bool = false) async {
+        guard let seerr, !loading, page < pages, retry || (pageError == nil && !paused) else { return }
+        paused = false
         loading = true
         defer { loading = false }
-        guard let next = try? await seerr.discover(list.path, list.query, page: page + 1) else { return }
-        let known = Set(media.map(\.id))
-        media += next.media.filter { !known.contains($0.id) }
-        page += 1
-        pages = next.pages
+        do {
+            var known = Set(entries.map(\.id))
+            let started = page
+            repeat {
+                try Task.checkCancellation()
+                let next = try await seerr.discover(list.path, list.query, page: page + 1)
+                try Task.checkCancellation()
+                let additions = next.media.map(Entry.init).filter { known.insert($0.id).inserted }
+                entries += additions
+                page += 1
+                pages = next.pages
+                pageError = nil
+                // Une page vide ou entièrement filtrée ne déclenchera pas de nouveau onAppear.
+                #if os(tvOS)
+                if let last = shown.last, additions.contains(where: { $0.id == last.id }) { break }
+                #else
+                if !additions.isEmpty { break }
+                #endif
+                if page < pages, page - started >= 8 {
+                    paused = true
+                    break
+                }
+            } while page < pages
+        } catch {
+            if !Task.isCancelled { pageError = error.localizedDescription }
+        }
     }
 }
 
@@ -380,9 +443,7 @@ struct SeerrCard: View {
         VStack(alignment: .leading, spacing: 8) {
             if let focused {
                 artwork
-                    .scaleEffect(focused ? 1.08 : 1)
-                    .shadow(color: .black.opacity(focused ? 0.55 : 0), radius: focused ? 24 : 0, y: focused ? 16 : 0)
-                    .animation(.easeOut(duration: 0.18), value: focused)
+                    .focusLift(focused: focused)
                     .padding(.bottom, Metrics.cardLift)
             } else {
                 Button { open(media) } label: { artwork }
@@ -397,7 +458,7 @@ struct SeerrCard: View {
     }
 
     private var artwork: some View {
-                Artwork(url: media.poster)
+                Artwork(url: media.poster, size: size * 1.5)
                     .frame(width: size, height: size * 1.5)
                     .overlay(alignment: .topTrailing) {
                         if media.status >= 2 {
@@ -435,6 +496,26 @@ struct SeerrDetailView: View {
     @State private var libraryItem: Item?
     @State private var chosen: Set<Int> = []
     @State private var error: String?
+    @State private var follows = Follows.shared
+    /// La saison montrée et ses épisodes, par TMDB : même ceux qu'on n'a pas.
+    @State private var season: Int?
+    private typealias Selection = SeasonSelection<Int, Int>
+    @State private var episodePage: (selection: Selection, episodes: [SeerrEpisode])?
+    private var selection: Selection {
+        Selection(profile: seerr?.cache.revision, show: shown.id, season: season)
+    }
+    private var episodes: [SeerrEpisode] {
+        episodePage?.selection == selection ? (episodePage?.episodes ?? []) : []
+    }
+    /// Les saisons demandées depuis l'ouverture de la fiche.
+    @State private var requestedSeasons: Set<Int> = []
+
+    /// Une série se suit pour ses épisodes ; un film, pour la saga dont il fait partie.
+    private var followed: Followed? {
+        if shown.kind == "tv" { return Followed(kind: .show, tmdb: shown.id, name: shown.displayTitle, imagePath: shown.posterPath) }
+        return shown.collection.flatMap { saga in saga.id.map { Followed(kind: .saga, tmdb: $0, name: saga.name, imagePath: shown.posterPath) } }
+    }
+    private var seasons: [SeerrMedia.Season] { (shown.seasons ?? []).filter { $0.seasonNumber > 0 } }
 
     private var shown: SeerrMedia { details ?? media }
     private var available: Bool { shown.status >= 4 && shown.mediaInfo?.jellyfinMediaId != nil }
@@ -452,32 +533,42 @@ struct SeerrDetailView: View {
                            overview: shown.overview, facts: facts, score: score,
                            credit: director.map { "\(shown.kind == "tv" ? "Une série de" : "Un film de") \($0.name)" },
                            openCredit: director.map { person in { open(PersonRoute(tmdb: person.id, name: person.name)) } },
-                           creditPhoto: director?.photo) {
+                           creditPhoto: director?.photo,
+                           heightRatio: Self.seriesHero && shown.kind == "tv" ? 0.6 : 0.82) {
                     // Dans la bibliothèque : la même fiche qu'un titre de Jellyfin, seul le bouton change.
                     if available, let libraryItem {
                         PlayButton(item: libraryItem, prominent: false)
-                        ItemMenuButton(item: libraryItem)
+                        #if !os(tvOS)
+                        if libraryItem.type == "Series" || shown.collection != nil {
+                            FollowItemButton(item: libraryItem, saga: shown.collection?.name)
+                        }
+                        #endif
+                        ItemMenuButton(item: libraryItem, saga: shown.collection?.name)
                     } else {
-                        // Sur Apple TV, le focus arrive sur ce bouton à l'ouverture de la fiche : un appui de
-                        // trop ne doit pas demander le film, on confirme d'abord.
+                        // En haut, tout (une série : toutes ses saisons, et les suivantes) ; une saison seule se
+                        // demande à côté de son titre. Sur Apple TV, le focus arrive sur ce bouton à l'ouverture :
+                        // un appui de trop ne doit rien demander, on confirme d'abord.
                         DetailButton(title: requestLabel, symbol: requested || shown.status >= 2 ? "clock" : "plus") {
-                            #if os(tvOS)
-                            confirmsRequest = true
-                            #else
-                            request()
-                            #endif
+                            if Self.confirms { confirmsRequest = true } else { request(shown.requestableSeasons.map(\.seasonNumber)) }
                         }
                         .confirmationDialog("Demander « \(shown.displayTitle) » ?", isPresented: $confirmsRequest, titleVisibility: .visible) {
-                            Button("Demander") { request() }
+                            Button("Demander") { request(shown.requestableSeasons.map(\.seasonNumber)) }
                         }
-                            .disabled(requested || (2...3).contains(shown.status)
-                                || (shown.kind == "tv" && chosen.isEmpty && details != nil && !shown.requestableSeasons.isEmpty))
+                        .clickDisabled(requested || (2...3).contains(shown.status))
+                        #if !os(tvOS)
+                        // Pas encore là : on la suit quand même, pour voir arriver ses épisodes ou volets.
+                        if let followed {
+                            RoundFollowButton(followed: follows.contains(followed), saga: followed.kind == .saga ? followed.name : nil) {
+                                withAnimation(.snappy(duration: 0.2)) { follows.toggle(followed) }
+                            }
+                        }
+                        #endif
                         SeerrMenuButton(media: shown, trailer: trailers.first?.watch)
                     }
                 }
-                if shown.kind == "tv", !available, shown.status < 5, !requested, shown.requestableSeasons.count > 1 {
-                    seasonPicker
-                }
+                #if !os(tvOS)
+                if shown.kind == "tv", !seasons.isEmpty { episodeSection }
+                #endif
                 if let error { Text(error).foregroundStyle(.red).font(.callout).padding(.horizontal, Metrics.margin) }
 
                 if !trailers.isEmpty {
@@ -508,6 +599,7 @@ struct SeerrDetailView: View {
                     }
                 }
                 ProvidersList(providers: shown.streamingProviders)
+                CompaniesShelf(companies: (shown.kind == "tv" ? shown.networks : shown.productionCompanies) ?? [], network: shown.kind == "tv")
                 AboutShelf(title: shown.displayTitle, genres: (shown.genres ?? []).map(\.name), overview: shown.overview, score: score, votes: shown.voteCount)
                 TagChips(tags: (shown.keywords ?? []).map(\.name))
                 InfoList(rows: info)
@@ -516,25 +608,94 @@ struct SeerrDetailView: View {
         }
         .fullBleed()
         #if !os(tvOS)
-        // Retour et partage en blanc sur l'image, comme JellyTV ; la couleur de marque y changerait avec elle.
+        // Le retour en blanc sur l'image, comme JellyTV ; la couleur de marque y changerait avec elle.
         .tint(.white)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
-        .toolbar {
-            if let link = URL(string: "https://www.themoviedb.org/\(shown.kind)/\(shown.id)") {
-                ShareLink(item: link, subject: Text(shown.displayTitle))
-            }
-        }
         #endif
         .task {
             guard let seerr else { return }
-            details = try? await seerr.details(media)
+            async let detailsTask = try? seerr.details(media)
+            async let similarTask = try? seerr.related(media, "similar")
+            async let recommendedTask = try? seerr.related(media, "recommendations")
+            details = await detailsTask
             chosen = Set(shown.requestableSeasons.map(\.seasonNumber))
-            if available, let id = shown.mediaInfo?.jellyfinMediaId { libraryItem = try? await jellyfin.item(id) }
-            async let similar = try? seerr.related(shown, "similar")
-            async let recommended = try? seerr.related(shown, "recommendations")
-            (self.similar, self.recommended) = await (similar ?? [], recommended ?? [])
+            season = season ?? seasons.first?.seasonNumber
+            let jellyfinID = available ? shown.mediaInfo?.jellyfinMediaId : nil
+            async let libraryTask: Item? = jellyfinID != nil ? (try? await jellyfin.item(jellyfinID!)) : nil
+            let (lib, sim, rec) = await (libraryTask, similarTask, recommendedTask)
+            if let lib { libraryItem = lib }
+            (self.similar, self.recommended) = (sim ?? [], rec ?? [])
         }
     }
+
+    #if os(tvOS)
+    private static let confirms = true
+    #else
+    private static let confirms = false
+    #endif
+
+    #if os(tvOS)
+    private static let seriesHero = false
+    #else
+    private static let seriesHero = true
+
+    /// « Saison 1 ⌃⌄ » et ses épisodes, comme une série de la bibliothèque.
+    private var episodeSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Menu {
+                Picker("Saison", selection: $season) {
+                    ForEach(seasons, id: \.seasonNumber) { Text($0.name ?? "Saison \($0.seasonNumber)").tag(Optional($0.seasonNumber)) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(seasons.first { $0.seasonNumber == season }?.name ?? "Saison \(season ?? 1)")
+                        .font(.display(Metrics.shelfTitle, relativeTo: .title3))
+                    if seasons.count > 1 { Image(systemName: "chevron.up.chevron.down").font(.subheadline.weight(.semibold)) }
+                }
+                .foregroundStyle(.white)
+            }
+            .compactMenu()
+            .allowsHitTesting(seasons.count > 1)
+            .overlay(alignment: .trailing) { seasonRequest.alignmentGuide(.trailing) { $0[.leading] - 16 } }
+            .padding(.horizontal, Metrics.margin)
+
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: Metrics.spacing) {
+                    ForEach(episodes) { episode in
+                        EpisodeTile(image: episode.still ?? shown.backdrop, number: episode.episodeNumber, title: episode.name ?? "",
+                                    overview: episode.overview, detail: episode.airDate.flatMap { Releases.long($0) }) { EmptyView() }
+                    }
+                }
+                .padding(.horizontal, Metrics.margin)
+            }
+            .scrollIndicators(.never)
+            .scrollClipDisabled()
+        }
+        .diskFirstTask(id: selection) {
+            let request = selection
+            guard let seerr, let season = request.season,
+                  let found = try? await seerr.season(request.show, season),
+                  !Task.isCancelled, seerr.cache.isValid, selection == request else { return }
+            episodePage = (request, found)
+        }
+    }
+
+    /// « Demander la saison » à côté de son titre ; « Demandée » ou « Disponible » une fois là.
+    // Seerr demande saison par saison, pas épisode par épisode : pas de « + » sur les épisodes.
+    @ViewBuilder private var seasonRequest: some View {
+        if let season, !available || shown.status < 5 {
+            let open = shown.requestableSeasons.contains { $0.seasonNumber == season } && !requestedSeasons.contains(season)
+            let there = (shown.mediaInfo?.seasons ?? []).contains { $0.seasonNumber == season && $0.status >= 4 }
+            Button { request([season]) } label: {
+                GlassPill(open ? "Demander" : there ? "Disponible" : "Demandée", systemImage: open ? "plus" : there ? "checkmark" : "clock")
+                    .opacity(open ? 1 : 0.6)
+            }
+            .pillButton()
+            .clickDisabled(!open)
+            .fixedSize()
+        }
+    }
+    #endif
 
     private var director: SeerrMedia.Member? { shown.credits?.crew?.first { $0.job == "Director" } }
 
@@ -545,7 +706,7 @@ struct SeerrDetailView: View {
         case 2: return "En attente de validation"
         case 3: return "En cours d'ajout"
         case 4: return "Demander la suite"
-        default: return "Demander"
+        default: return shown.kind == "tv" && shown.requestableSeasons.count > 1 ? "Tout demander" : "Demander"
         }
     }
 
@@ -572,34 +733,18 @@ struct SeerrDetailView: View {
         ].compactMap(\.self)
     }
 
-    /// Les saisons à demander, toutes cochées au départ.
-    private var seasonPicker: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 10) {
-                ForEach(shown.requestableSeasons, id: \.seasonNumber) { season in
-                    let on = chosen.contains(season.seasonNumber)
-                    Button {
-                        if on { chosen.remove(season.seasonNumber) } else { chosen.insert(season.seasonNumber) }
-                    } label: {
-                        Label(season.name ?? "Saison \(season.seasonNumber)", systemImage: on ? "checkmark.circle.fill" : "circle")
-                    }
-                    .buttonStyle(.glass)
-                    .glassLabel()
-                }
-            }
-            .padding(.horizontal, Metrics.margin)
-        }
-        .scrollIndicators(.never)
-        .scrollClipDisabled()
-    }
 
-    private func request() {
-        // Toutes cochées : « all », pour que Seerr suive aussi les saisons à venir.
+    private func request(_ seasons: [Int]? = nil) {
+        if let seasons { chosen = Set(seasons) }
+        let asked = chosen
+        // Toutes : « all », pour que Seerr suive aussi les saisons à venir.
         let all = chosen.count == shown.requestableSeasons.count
         Task {
             do {
-                try await seerr?.request(shown, seasons: all ? [] : chosen.sorted())
-                requested = true
+                try await seerr?.request(shown, seasons: all ? [] : asked.sorted())
+                requestedSeasons.formUnion(asked)
+                // Une saison seule ne vaut pas toute la série : « Demander » en haut reste là pour le reste.
+                if all || shown.kind != "tv" { requested = true }
                 error = nil
             } catch {
                 self.error = error.localizedDescription

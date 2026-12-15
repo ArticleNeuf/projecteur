@@ -7,10 +7,26 @@ struct DetailView: View {
     let item: Item
     @Environment(\.jellyfin) private var jellyfin
     @Environment(\.openItem) private var open
+    @Environment(\.seerr) private var seerr
     @State private var full: Item?
+    /// Les studios (un film) ou les chaînes (une série), par Seerr : Jellyfin n'en a que les noms.
+    @State private var companies: [SeerrMedia.Named] = []
+    /// La saga d'un film (« Dune »), par Seerr : le suivre, c'est guetter son prochain volet.
+    @State private var saga: SeerrMedia.Named?
     @State private var seasons: [Item] = []
     @State private var season: String?
-    @State private var episodes: [Item] = []
+    private typealias Selection = SeasonSelection<String, String>
+    @State private var refreshNumber = 0
+    @State private var episodePage: (selection: Selection, episodes: [Item])?
+    private var selection: Selection {
+        Selection(profile: jellyfin.cache.revision, show: item.id, season: season, refresh: refreshNumber)
+    }
+
+    private var episodes: [Item] {
+        guard let episodePage, episodePage.selection.season == season,
+              episodePage.selection.show == item.id, episodePage.selection.profile == jellyfin.cache.revision else { return [] }
+        return episodePage.episodes
+    }
     @State private var children: [Item] = []
     @State private var similar: [Item] = []
 
@@ -41,6 +57,7 @@ struct DetailView: View {
                 ItemShelf(title: "Similaires", items: similar)
                 cast
                 crewShelf
+                CompaniesShelf(companies: companies, network: isSeries)
                 if shown.type == "Movie" || isSeries || shown.type == "Episode" {
                     AboutShelf(title: shown.title, genres: shown.genres ?? [], overview: shown.overview, score: score)
                 }
@@ -51,17 +68,15 @@ struct DetailView: View {
         }
         .fullBleed()
         #if !os(tvOS)
-        // Retour et partage en blanc sur l'image, comme JellyTV ; la couleur de marque y changerait avec elle.
+        // Le retour en blanc sur l'image, comme JellyTV ; la couleur de marque y changerait avec elle.
         .tint(.white)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
-        .toolbar {
-            if let link = URL(string: jellyfin.server.absoluteString + "/web/#/details?id=" + shown.id) {
-                ShareLink(item: link, subject: Text(shown.title))
-            }
-        }
         #endif
         .diskFirstTask(id: item.id) { await load() }
-        .reloadOnPlayback { await load() }
+        .reloadOnPlayback {
+            refreshNumber &+= 1
+            await load()
+        }
     }
 
     // MARK: En-tête
@@ -72,11 +87,21 @@ struct DetailView: View {
                    genres: shown.genres ?? [], certification: shown.officialRating,
                    overview: shown.overview, facts: facts, score: score, credit: credit,
                    openCredit: directors.first.map { director in { open(Item(id: director.id, name: director.name, type: "Person")) } },
-                   creditPhoto: directors.first.flatMap { jellyfin.image($0.id, width: 300) }) {
+                   creditPhoto: directors.first.flatMap { jellyfin.image($0.id, width: 300) },
+                   heightRatio: isSeries && !Self.isTV ? 0.6 : 0.82) {
             if !shown.isFolder || isSeries { PlayButton(item: shown, prominent: false) }
-            ItemMenuButton(item: shown)
+            #if !os(tvOS)
+            if isSeries || saga != nil { FollowItemButton(item: shown, saga: saga?.name) }
+            #endif
+            ItemMenuButton(item: shown, saga: saga?.name)
         }
     }
+
+    #if os(tvOS)
+    private static let isTV = true
+    #else
+    private static let isTV = false
+    #endif
 
     /// « S1 · É2 • 2024 • 1 h 52 • 4K • Dolby Vision »
     private var facts: [String] {
@@ -109,10 +134,15 @@ struct DetailView: View {
                     if seasons.count > 1 { Image(systemName: "chevron.up.chevron.down").font(.subheadline.weight(.semibold)) }
                 }
                 #if !os(tvOS)
+                // Blanc même avec une seule saison, où le menu est désactivé (il passait en gris).
                 .foregroundStyle(.white)
                 #endif
             }
-            .disabled(seasons.count < 2)
+            #if !os(tvOS)
+            // Sur Mac, un menu prendrait toute la largeur, en barre grise : le texte seul, comme l'app TV.
+            .compactMenu()
+            #endif
+            .allowsHitTesting(seasons.count > 1)
             .padding(.horizontal, Metrics.margin)
 
             ScrollView(.horizontal) {
@@ -127,9 +157,12 @@ struct DetailView: View {
         #if os(tvOS)
         .focusSection()
         #endif
-        .task(id: season) {
-            guard let season else { return }
-            episodes = (try? await jellyfin.episodes(item.id, season: season)) ?? episodes
+        .diskFirstTask(id: selection) {
+            let request = selection
+            guard let season = request.season,
+                  let found = try? await jellyfin.episodes(request.show, season: season),
+                  !Task.isCancelled, jellyfin.cache.isValid, selection == request else { return }
+            episodePage = (request, found)
         }
     }
 
@@ -234,25 +267,39 @@ struct DetailView: View {
     /// Tout en parallèle, chaque partie posée dès qu'elle arrive ; une réponse manquante n'efface rien.
     private func load() async {
         let id = item.id, type = item.type, series = item.seriesId
+        let seriesPage = isSeries, folder = item.isFolder
         async let full = try? jellyfin.item(id)
-        async let similar = type == "Movie" || isSeries ? try? jellyfin.similar(id) : nil
+        async let similar = type == "Movie" || seriesPage ? try? jellyfin.similar(id) : nil
         async let children: [Item]? = {
             switch type {
             case "Season": try? await jellyfin.episodes(series ?? "", season: id)
-            case _ where item.isFolder && !isSeries:
+            case _ where folder && !seriesPage:
                 try? await jellyfin.items(["parentId": id, "recursive": "false", "sortBy": "ProductionYear,SortName"])
             default: nil
             }
         }()
-        if isSeries {
-            async let seasons = try? jellyfin.seasons(id)
-            async let next = try? jellyfin.nextUp(series: id).first
-            if let found = await seasons { self.seasons = found }
-            if season == nil { season = await next?.seasonId ?? self.seasons.first?.id }
-            if let season, let found = try? await jellyfin.episodes(id, season: season) { episodes = found }
-        }
+        async let seasonsTask: [Item]? = seriesPage ? try? jellyfin.seasons(id) : nil
+        async let nextTask: Item? = seriesPage ? try? jellyfin.nextUp(series: id).first : nil
         if let found = await full { self.full = found }
+        let seerrClient = seerr
+        let tmdbID = (type == "Movie" || seriesPage) ? (self.full ?? item).tmdbID : nil
+        async let seerrTask: SeerrMedia? = {
+            guard let seerrClient, let tmdbID else { return nil }
+            return try? await seerrClient.details(kind: seriesPage ? "tv" : "movie", id: tmdbID)
+        }()
+        if seriesPage {
+            if let found = await seasonsTask { self.seasons = found }
+            let suggested = await nextTask?.seasonId
+            guard !Task.isCancelled, jellyfin.cache.isValid else { return }
+            if season == nil || !self.seasons.contains(where: { $0.id == season }) {
+                season = self.seasons.first { $0.id == suggested }?.id ?? self.seasons.first?.id ?? suggested
+            }
+        }
         if let found = await children { self.children = found }
+        if let details = await seerrTask {
+            companies = (seriesPage ? details.networks : details.productionCompanies) ?? []
+            saga = details.collection
+        }
         if let found = await similar { self.similar = found }
     }
 }

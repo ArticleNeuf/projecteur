@@ -1,28 +1,43 @@
+import Coulisse
 import Foundation
 import Observation
 import Security
 import SwiftUI
-
-/// Un compte sur un serveur. Le jeton est dans le trousseau, sous `id`.
-struct Account: Codable, Hashable, Identifiable {
-    let server: String
-    let userId: String
-    let userName: String
-    var id: String { userId + "@" + server }
-}
 
 /// Les comptes connus et celui en cours. Le compte courant est aussi publié dans le groupe
 /// d'apps, pour le Top Shelf de l'Apple TV.
 @Observable
 final class Session {
     static let shared = Session()
-    static let group = "group.fr.cbrunie.projecteur"
+    static let group = ShelfAccount.group
     static let groupDefaults = UserDefaults(suiteName: group)
 
     private(set) var accounts: [Account] = []
+    private(set) var revision = UUID()
+    private(set) var cache = ProfileCache()
+    var searchHistoryKey: String { cache.preferenceKey("searchHistory") }
+    @ObservationIgnored private var companionCaches: [String: ProfileCache] = [:]
+
+    private func companionCache(_ account: Account, server: URL) -> ProfileCache {
+        if let existing = companionCaches[account.id] { return existing }
+        let profile = ProfileCache(server: server, account: account.id)
+        companionCaches[account.id] = profile
+        return profile
+    }
+
+    private func changeCache(_ profile: ProfileCache) {
+        cache.invalidate()
+        for other in companionCaches.values { other.invalidate() }
+        companionCaches.removeAll()
+        cache = profile
+        revision = profile.revision
+    }
+
     private(set) var current: Account?
     private(set) var jellyfin: Jellyfin?
-    private(set) var seerr: Seerr?
+    private(set) var seerr: Seerr? {
+        willSet { seerr?.cache.invalidate() }
+    }
     /// Les comptes qui regardent avec le compte en cours (« Ensemble », Apple TV) : la lecture
     /// enregistre aussi leur progression et leur « vu ». Le temps d'une séance, jamais gardé.
     var companions: [Account] = []
@@ -36,7 +51,7 @@ final class Session {
             let token = Keychain.token(for: account.id)
             #endif
             guard let url = URL(string: account.server), let token else { return nil }
-            return (account, Jellyfin(server: url, token: token, userId: account.userId))
+            return (account, Jellyfin(server: url, token: token, userId: account.userId, cache: companionCache(account, server: url)))
         }
     }
     /// Le champ Serveur de l'écran de connexion.
@@ -45,16 +60,26 @@ final class Session {
         didSet { UserDefaults.standard.set(server, forKey: "server") }
     }
     var seerrServer = UserDefaults.standard.string(forKey: "seerr") ?? "http://" {
-        didSet { UserDefaults.standard.set(seerrServer, forKey: "seerr") }
+        didSet {
+            UserDefaults.standard.set(seerrServer, forKey: "seerr")
+            if seerr?.server != seerrURL { restoreSeerr() }
+        }
     }
 
     var userName: String { current?.userName ?? "" }
 
     init() {
+        // L'ancien historique ne porte aucune identité de compte.
+        UserDefaults.standard.removeObject(forKey: "searchHistory")
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: URL.cachesDirectory.appending(path: "jellyfin"))
+        }
         if let data = UserDefaults.standard.data(forKey: "accounts"),
            let saved = try? JSONDecoder().decode([Account].self, from: data) {
-            accounts = saved
+            accounts = Account.deduplicated(saved)
+            if accounts.count != saved.count { saveAccounts() }
         }
+        migrateSeerr()
         #if DEBUG
         // Pour le simulateur (non signé, sans trousseau) : `-debugToken … -userId … -userName … -server …`.
         if let token = UserDefaults.standard.string(forKey: "debugToken"),
@@ -69,11 +94,6 @@ final class Session {
             }
         }
         #endif
-        // Avant : une seule connexion Seerr, celle du compte en cours ; elle devient la sienne.
-        if UserDefaults.standard.bool(forKey: "seerrOn"), let id = UserDefaults.standard.string(forKey: "currentAccount") {
-            if let cookie = seerrCookie() { Keychain.set(cookie, for: Self.seerrKey(id)) }
-            UserDefaults.standard.removeObject(forKey: "seerrOn")
-        }
         if current == nil, let id = UserDefaults.standard.string(forKey: "currentAccount"),
            let account = accounts.first(where: { $0.id == id }) {
             use(account)
@@ -92,10 +112,11 @@ final class Session {
         #endif
         guard let url = URL(string: account.server), let token else { return }
         companions = []
+        changeCache(ProfileCache(server: url, account: account.id))
         current = account
-        jellyfin = Jellyfin(server: url, token: token, userId: account.userId)
+        jellyfin = Jellyfin(server: url, token: token, userId: account.userId, cache: cache)
         UserDefaults.standard.set(account.id, forKey: "currentAccount")
-        Self.groupDefaults?.set(["server": account.server, "userId": account.userId, "account": account.id], forKey: "current")
+        Self.groupDefaults?.set(ShelfAccount(server: account.server, userId: account.userId, account: account.id).dictionary, forKey: ShelfAccount.key)
         restoreSeerr()
     }
 
@@ -109,8 +130,13 @@ final class Session {
 
     func login(username: String, password: String) async throws {
         let url = try serverURL()
-        add(url, try await Jellyfin(server: url).authenticate(username: username, password: password))
+        let start = revision
+        let auth = try await Jellyfin(server: url).authenticate(username: username, password: password)
+        guard start == revision, !Task.isCancelled else { throw CancellationError() }
+        add(url, auth)
+        let active = revision
         await seerrFromServer()
+        guard active == revision, !Task.isCancelled else { return }
         // Les mêmes identifiants pour Seerr, s'il est renseigné : une seule saisie pour les deux.
         if let current, seerrURL != nil { try? await connectSeerr(current, password: password) }
     }
@@ -118,30 +144,36 @@ final class Session {
     /// Affiche le code via `show`, attend que l'utilisateur l'approuve depuis un autre appareil.
     func quickConnect(show: (String) -> Void) async throws {
         let url = try serverURL()
+        let initial = revision
         let client = Jellyfin(server: url)
         let start = try await client.quickConnectInitiate()
+        guard initial == revision, !Task.isCancelled else { throw CancellationError() }
         show(start.code)
         while try await !client.quickConnectState(start.secret).authenticated {
+            guard initial == revision else { throw CancellationError() }
             try await Task.sleep(for: .seconds(2))
         }
-        add(url, try await client.quickConnectAuthenticate(start.secret))
+        let auth = try await client.quickConnectAuthenticate(start.secret)
+        guard initial == revision, !Task.isCancelled else { throw CancellationError() }
+        add(url, auth)
         await seerrFromServer()
     }
 
     /// Sans adresse Seerr saisie, celle que le serveur annonce (plugin JellyTV). Jamais imposée : une
     /// adresse déjà réglée est gardée, et on peut toujours la changer dans Réglages › Serveurs.
     private func seerrFromServer() async {
-        guard seerrURL == nil, let found = await jellyfin?.seerrFromServer() else { return }
+        let initial = revision
+        guard seerrURL == nil, let found = await jellyfin?.seerrFromServer(),
+              revision == initial, seerrURL == nil, !Task.isCancelled else { return }
         seerrServer = found
-        restoreSeerr()
     }
 
     private func add(_ url: URL, _ auth: AuthResult) {
         UserDefaults.standard.set(url.absoluteString, forKey: "server")
         let account = Account(server: url.absoluteString, userId: auth.user.id, userName: auth.user.name)
         Keychain.set(auth.accessToken, for: account.id)
-        accounts.removeAll { $0 == account }
-        accounts.append(account)
+        if let index = accounts.firstIndex(of: account) { accounts[index] = account }
+        else { accounts.append(account) }
         saveAccounts()
         #if DEBUG
         debugToken = nil
@@ -152,15 +184,27 @@ final class Session {
     /// Déconnecte un compte ; si c'était le courant, passe au suivant ou revient à la connexion.
     func remove(_ account: Account) async {
         if account == current {
+            let initial = revision
             _ = try? await jellyfin?.data("POST", "Sessions/Logout")
+            guard initial == revision else { return }
             current = nil
             jellyfin = nil
+            seerr = nil
+            companions = []
+            changeCache(ProfileCache())
             UserDefaults.standard.removeObject(forKey: "currentAccount")
-            Self.groupDefaults?.removeObject(forKey: "current")
+            Self.groupDefaults?.removeObject(forKey: ShelfAccount.key)
+        }
+        companions.removeAll { $0 == account }
+        companionCaches.removeValue(forKey: account.id)?.invalidate()
+        if let url = URL(string: account.server) {
+            let profile = ProfileCache(server: url, account: account.id)
+            UserDefaults.standard.removeObject(forKey: profile.preferenceKey("searchHistory"))
+            profile.remove()
         }
         Keychain.set(nil, for: account.id)
         Keychain.set(nil, for: Self.seerrKey(account.id))
-        try? FileManager.default.removeItem(at: Jellyfin.responses)
+        UserDefaults.standard.removeObject(forKey: Self.seerrAddressKey(account.id))
         accounts.removeAll { $0 == account }
         saveAccounts()
         if current == nil, let next = accounts.first { use(next) }
@@ -171,10 +215,11 @@ final class Session {
     }
 
     // MARK: Seerr, un compte par utilisateur
-    // Seerr retient l'utilisateur par son cookie `connect.sid`. Chaque compte garde le sien dans le
-    // trousseau ; changer de compte remet le sien en place : les demandes sont à son nom.
+    // Le trousseau conserve la connexion au redémarrage. L'adresse permet de ne rétablir
+    // cette connexion qu'auprès du serveur qui l'a créée.
 
     private static func seerrKey(_ id: String) -> String { "seerr:" + id }
+    private static func seerrAddressKey(_ id: String) -> String { "seerrAddress." + id }
 
     private var seerrURL: URL? {
         var text = seerrServer.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -183,23 +228,34 @@ final class Session {
         return url
     }
 
-    private func seerrCookie() -> String? {
-        seerrURL.flatMap { HTTPCookieStorage.shared.cookies(for: $0)?.first { $0.name == "connect.sid" }?.value }
-    }
-
-    private func clearSeerrCookies() {
+    private func migrateSeerr() {
+        let defaults = UserDefaults.standard
         guard let url = seerrURL else { return }
-        for cookie in HTTPCookieStorage.shared.cookies(for: url) ?? [] { HTTPCookieStorage.shared.deleteCookie(cookie) }
+        let legacy = HTTPCookieStorage.shared.cookies(for: url)?.first { $0.name == "connect.sid" }
+        if defaults.bool(forKey: "seerrOn"), let id = defaults.string(forKey: "currentAccount"), let legacy {
+            Keychain.set(legacy.value, for: Self.seerrKey(id))
+            defaults.removeObject(forKey: "seerrOn")
+        }
+        for account in accounts {
+            let key = Self.seerrAddressKey(account.id)
+            if defaults.string(forKey: key) == nil, Keychain.token(for: Self.seerrKey(account.id)) != nil {
+                defaults.set(url.absoluteString, forKey: key)
+            }
+        }
+        if let legacy { HTTPCookieStorage.shared.deleteCookie(legacy) }
     }
 
-    /// Le cookie du compte en cours, s'il en a un ; sinon pas de Seerr.
+    private func savedSeerr(_ account: Account, at url: URL) -> String? {
+        guard UserDefaults.standard.string(forKey: Self.seerrAddressKey(account.id)) == url.absoluteString else { return nil }
+        return Keychain.token(for: Self.seerrKey(account.id))
+    }
+
     private func restoreSeerr() {
-        clearSeerrCookies()
-        guard let url = seerrURL, let current, let value = Keychain.token(for: Self.seerrKey(current.id)),
-              let cookie = HTTPCookie(properties: [.name: "connect.sid", .value: value, .domain: url.host() ?? "", .path: "/"])
-        else { return seerr = nil }
-        HTTPCookieStorage.shared.setCookie(cookie)
-        seerr = Seerr(server: url)
+        guard let url = seerrURL, let current, let server = URL(string: current.server),
+              let cookie = savedSeerr(current, at: url) else { return seerr = nil }
+        // Même répertoire que Jellyfin, invalidation indépendante si l'adresse Seerr change.
+        let profile = ProfileCache(server: server, account: current.id)
+        seerr = Seerr(server: url, cache: profile, cookie: cookie)
     }
 
     /// Le trousseau n'est pas observé : ce compteur fait redessiner les vues qui demandent `hasSeerr`.
@@ -209,26 +265,35 @@ final class Session {
 
     func hasSeerr(_ account: Account) -> Bool {
         _ = seerrVersion
-        return Keychain.token(for: Self.seerrKey(account.id)) != nil
+        guard let url = seerrURL else { return false }
+        return savedSeerr(account, at: url) != nil
     }
 
-    /// Connecte Seerr pour un compte, avec son mot de passe Jellyfin, puis revient au compte en cours.
+    /// Connecte Seerr pour un compte sans interrompre celui qui navigue.
     func connectSeerr(_ account: Account, password: String) async throws {
         guard let url = seerrURL else { throw URLError(.badURL) }
-        clearSeerrCookies()
-        defer { restoreSeerr() }
-        try await Seerr(server: url).login(username: account.userName, password: password)
-        guard let cookie = seerrCookie() else { throw URLError(.userAuthenticationRequired) }
+        let initial = revision
+        let client = Seerr(server: url)
+        try await client.login(username: account.userName, password: password)
+        guard initial == revision, url == seerrURL, accounts.contains(account), !Task.isCancelled else { throw CancellationError() }
+        guard let cookie = client.cookie else { throw URLError(.userAuthenticationRequired) }
         Keychain.set(cookie, for: Self.seerrKey(account.id))
+        UserDefaults.standard.set(url.absoluteString, forKey: Self.seerrAddressKey(account.id))
         UserDefaults.standard.set(url.absoluteString, forKey: "seerr")
         seerrVersion += 1
+        if account == current { restoreSeerr() }
     }
 
     func disconnectSeerr(_ account: Account) async {
-        if account == current { await seerr?.logout() }
+        if account == current {
+            let active = seerr
+            await active?.logout()
+            guard active === seerr else { return }
+        }
         Keychain.set(nil, for: Self.seerrKey(account.id))
+        UserDefaults.standard.removeObject(forKey: Self.seerrAddressKey(account.id))
         seerrVersion += 1
-        restoreSeerr()
+        if account == current { seerr = nil }
     }
 }
 

@@ -1,109 +1,139 @@
-import ImageIO
+import Coulisse
 import SwiftUI
 
-/// Les images du serveur et de TMDB : téléchargées une fois (le disque via `URLCache`), réduites à
-/// la taille affichée et décodées hors du fil principal, puis gardées en mémoire. Le défilement
-/// n'a plus qu'à les afficher.
+/// Le serveur et TMDB fournissent des URL d'images publiques. URLCache suit leurs en-têtes HTTP.
 enum ImageLoader {
-    private static let memory: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.totalCostLimit = 150_000_000
-        return cache
+    private static let thumbnails = ThumbnailLoader()
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 12
+        config.urlCache = .shared
+        return URLSession(configuration: config)
     }()
 
-    private static func key(_ url: URL, _ pixels: Int) -> NSString { "\(url.absoluteString)#\(pixels)" as NSString }
-
-    /// Déjà décodée : à afficher tout de suite, sans attendre.
-    static func cached(_ url: URL, pixels: Int) -> UIImage? { memory.object(forKey: key(url, pixels)) }
-
-    static func image(_ url: URL, pixels: Int) async -> UIImage? {
-        if let image = cached(url, pixels: pixels) { return image }
-        guard let image = await decode(url, pixels: pixels) else { return nil }
-        memory.setObject(image, forKey: key(url, pixels), cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
-        return image
+    static func cached(_ url: URL, pixels: Int) -> UIImage? {
+        thumbnails.cached(url.absoluteString, pixels: pixels, profile: Session.shared.cache)
     }
 
-    @concurrent
-    private static func decode(_ url: URL, pixels: Int) async -> UIImage? {
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
-              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceShouldCacheImmediately: true,
-                  kCGImageSourceThumbnailMaxPixelSize: pixels,
-              ] as CFDictionary)
-        else { return nil }
-        return UIImage(cgImage: thumbnail)
+    static func image(_ url: URL, pixels: Int) async -> UIImage? {
+        await thumbnails.image(url.absoluteString, pixels: pixels, profile: Session.shared.cache) {
+            guard let (data, response) = try? await session.data(from: url),
+                  (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true
+            else { return nil }
+            return await ThumbnailLoader.decode(data, pixels: pixels)
+        }
     }
 }
 
-/// Une image chargée par `ImageLoader` à la taille de son cadre, qu'elle remplit.
+private struct ImageKey: Equatable {
+    let url: URL?
+    let pixels: Int
+    let revision: UUID
+
+    var cached: UIImage? {
+        guard let url, pixels > 0 else { return nil }
+        return ImageLoader.cached(url, pixels: pixels)
+    }
+}
+
+/// Une image chargée à la taille de son cadre, qu'elle remplit.
 struct Artwork: View {
     let url: URL?
-    @State private var image: UIImage?
-    @State private var pixels = 0
+    /// Plus grande dimension en points quand le cadre est connu d'avance : évite la double passe de mesure.
+    var size: CGFloat? = nil
+    @State private var loaded: (key: ImageKey, image: UIImage)?
+    @State private var measuredPixels = 0
     @Environment(\.displayScale) private var scale
 
+    private static func bucket(points: CGFloat, scale: CGFloat) -> Int {
+        min(Int((points * scale / 160).rounded(.up)) * 160, 2400)
+    }
+
     var body: some View {
+        let displayScale = scale
+        let pixels = size.map { Self.bucket(points: $0, scale: displayScale) } ?? measuredPixels
+        let key = ImageKey(url: url, pixels: pixels, revision: Session.shared.revision)
+        let current = loaded?.key == key ? loaded?.image : nil
+        let cached = current == nil ? key.cached : nil
         Rectangle().fill(Color.base300)
             .overlay {
-                // Déjà en mémoire : affichée dès la première image, sans fondu ni attente.
-                if let shown = image ?? url.flatMap({ pixels > 0 ? ImageLoader.cached($0, pixels: pixels) : nil }) {
+                if let shown = current ?? cached {
                     Image(uiImage: shown).resizable().scaledToFill()
                 }
             }
             .clipped()
-            // La plus grande dimension du cadre, arrondie pour partager les tailles voisines.
-            .onGeometryChange(for: Int.self) { proxy in
-                Int((max(proxy.size.width, proxy.size.height) * scale / 160).rounded(.up)) * 160
-            } action: { pixels = min($0, 2400) }
-            .task(id: TaskKey(url: url, pixels: pixels)) {
-                guard let url, pixels > 0 else { return image = nil }
-                if let found = ImageLoader.cached(url, pixels: pixels) { return image = found }
-                image = nil
+            .modifier(GeometryPixels(enabled: size == nil, scale: displayScale, pixels: $measuredPixels))
+            .task(id: key) {
+                guard !Task.isCancelled, key.revision == Session.shared.revision else { return }
+                if current != nil { return }
+                if let image = cached ?? key.cached {
+                    loaded = (key, image)
+                    return
+                }
+                loaded = nil
+                guard let url, key.pixels > 0 else { return }
                 let start = ContinuousClock.now
-                let loaded = await ImageLoader.image(url, pixels: pixels)
-                guard !Task.isCancelled else { return }
-                // Un fondu seulement pour une image qui s'est fait attendre : arrivée tout de suite
-                // (cache disque), elle s'affiche sans animation, qui coûterait des images au défilement.
+                guard let image = await ImageLoader.image(url, pixels: key.pixels),
+                      !Task.isCancelled, key.revision == Session.shared.revision else { return }
+                // Seule une image qui s'est fait attendre apparaît en fondu.
                 if ContinuousClock.now - start > .milliseconds(150) {
-                    withAnimation(.easeOut(duration: 0.2)) { image = loaded }
+                    withAnimation(.easeOut(duration: 0.2)) { loaded = (key, image) }
                 } else {
-                    image = loaded
+                    loaded = (key, image)
                 }
             }
     }
+}
 
-    private struct TaskKey: Equatable {
-        let url: URL?
-        let pixels: Int
+private struct GeometryPixels: ViewModifier {
+    let enabled: Bool
+    let scale: CGFloat
+    @Binding var pixels: Int
+
+    func body(content: Content) -> some View {
+        if enabled {
+            // La plus grande dimension du cadre, arrondie pour partager les tailles voisines.
+            content.onGeometryChange(for: Int.self) { proxy in
+                Int((max(proxy.size.width, proxy.size.height) * scale / 160).rounded(.up)) * 160
+            } action: { pixels = min($0, 2400) }
+        } else {
+            content
+        }
     }
 }
 
-/// Un logo (titre, chaîne, studio) : en entier dans son cadre ; `fallback` tant qu'il n'y en a pas.
+/// Un logo en entier dans son cadre. Le contenu de remplacement prend le relais en cas d'échec.
 struct LogoImage<Fallback: View>: View {
     let url: URL?
     var maxPixels = 900
     @ViewBuilder var fallback: Fallback
-    @State private var image: UIImage?
-    @State private var failed = false
+    @State private var loaded: (key: ImageKey, image: UIImage?)?
 
     var body: some View {
+        let key = ImageKey(url: url, pixels: maxPixels, revision: Session.shared.revision)
+        let current = loaded?.key == key ? loaded?.image : nil
+        let cached = current == nil ? key.cached : nil
         Group {
-            if let shown = image ?? url.flatMap({ ImageLoader.cached($0, pixels: maxPixels) }) {
+            if let shown = current ?? cached {
                 Image(uiImage: shown).resizable().scaledToFit()
-            } else if url == nil || failed {
+            } else if url == nil || loaded?.key == key {
                 fallback
             } else {
                 Color.clear
             }
         }
-        .task(id: url) {
+        .task(id: key) {
+            guard !Task.isCancelled, key.revision == Session.shared.revision else { return }
+            if current != nil { return }
+            if let image = cached ?? key.cached {
+                loaded = (key, image)
+                return
+            }
+            loaded = nil
             guard let url else { return }
-            image = await ImageLoader.image(url, pixels: maxPixels)
-            failed = image == nil
+            let image = await ImageLoader.image(url, pixels: key.pixels)
+            guard !Task.isCancelled, key.revision == Session.shared.revision else { return }
+            loaded = (key, image)
         }
     }
 }

@@ -1,4 +1,6 @@
+import Coulisse
 import Foundation
+import Synchronization
 import UIKit
 
 /// Le client Jellyfin (10.9+, routes `/UserItems`, `/Items/Latest`…). Sans état :
@@ -7,6 +9,7 @@ nonisolated struct Jellyfin {
     let server: URL
     var token: String?
     var userId: String = ""
+    var cache = ProfileCache()
 
     enum Failure: LocalizedError {
         case status(Int)
@@ -42,23 +45,19 @@ nonisolated struct Jellyfin {
         return ((try? await URLSession.shared.data(for: request))?.1 as? HTTPURLResponse)?.statusCode == 200
     }
 
-    /// Le temps d'un `withValue(true)`, les GET répondent depuis le disque (la dernière réponse reçue),
-    /// sans réseau ; une réponse jamais reçue lève une erreur. Les pages s'affichent ainsi tout de suite.
-    @TaskLocal static var fromDisk = false
-    static let responses = URL.cachesDirectory.appending(path: "jellyfin")
+    static var fromDisk: Bool { CachedLoad.fromDisk }
 
     /// Réseau et décodage hors du fil principal : le défilement ne les attend jamais.
     @concurrent
     func data(_ method: String = "GET", _ path: String, _ query: [String: String?] = [:], body: sending Any? = nil) async throws -> Data {
+        try await response(method, path, query, body: body).data
+    }
+
+    @concurrent
+    private func response(_ method: String = "GET", _ path: String, _ query: [String: String?] = [:], body: sending Any? = nil) async throws -> CachedResponse {
         var components = URLComponents(url: server.appending(path: path), resolvingAgainstBaseURL: false)!
         let items = query.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }
         if !items.isEmpty { components.queryItems = items.sorted { $0.name < $1.name } }
-        // Une réponse par adresse et par compte ; seuls les GET se gardent.
-        let file = method == "GET" ? Self.responses.appending(path: Self.fileName(userId + (components.url?.absoluteString ?? ""))) : nil
-        if Self.fromDisk {
-            guard let file, let saved = try? Data(contentsOf: file) else { throw URLError(.resourceUnavailable) }
-            return saved
-        }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
@@ -66,26 +65,18 @@ nonisolated struct Jellyfin {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else { throw Failure.status(code) }
-        if let file {
-            try? FileManager.default.createDirectory(at: Self.responses, withIntermediateDirectories: true)
-            try? data.write(to: file, options: .atomic)
+        return try await cache.response(for: request, service: "Jellyfin", fromDisk: CachedLoad.fromDisk) { request in
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200 ..< 300).contains(code) else { throw Failure.status(code) }
+            return data
         }
-        return data
-    }
-
-    static func fileName(_ key: String) -> String {
-        // ponytail: un hachage FNV-1a 64 bits suffit à nommer un fichier de cache.
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in key.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
-        return String(hash, radix: 16)
     }
 
     @concurrent
     func get<T: Decodable>(_ path: String, _ query: [String: String?] = [:]) async throws -> T {
-        try Self.decoder.decode(T.self, from: await data("GET", path, query))
+        let payload = try await response("GET", path, query)
+        return try payload.decode { try Self.decoder.decode(T.self, from: $0) }
     }
 
     func list(_ path: String, _ query: [String: String?] = [:]) async throws -> [Item] {
@@ -99,16 +90,28 @@ nonisolated struct Jellyfin {
 
     /// Jellyfin parle en PascalCase : `RunTimeTicks` devient `runTimeTicks`.
     /// Attention, les clés des dictionnaires (`ImageTags`) passent aussi en minuscule.
+    private static let keyCache = Mutex<[String: AnyKey]>([:])
+
     static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .custom { keys in
             let key = keys.last!.stringValue
-            return AnyKey(stringValue: key.prefix(1).lowercased() + key.dropFirst())
+            guard let first = key.utf8.first else { return AnyKey(stringValue: key) }
+            // Fast-path : déjà en minuscule ou non-majuscule ASCII.
+            if first < 65 || first > 90 { return AnyKey(stringValue: key) }
+            return keyCache.withLock { cache in
+                if let cached = cache[key] { return cached }
+                var bytes = Array(key.utf8)
+                bytes[0] = first &+ 32
+                let converted = AnyKey(stringValue: String(decoding: bytes, as: UTF8.self))
+                if cache.count < 1024 { cache[key] = converted }
+                return converted
+            }
         }
         return decoder
     }()
 
-    private struct AnyKey: CodingKey {
+    private struct AnyKey: CodingKey, Sendable {
         var stringValue: String
         var intValue: Int? { nil }
         init(stringValue: String) { self.stringValue = stringValue }
@@ -293,9 +296,9 @@ nonisolated struct Jellyfin {
     func image(_ id: String?, _ type: String = "Primary", width: Int) -> URL? {
         guard let id else { return nil }
         if Demo.isDemo(server) { return Demo.image(id, type) }
-        var components = URLComponents(url: server.appending(path: "Items/\(id)/Images/\(type)"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [.init(name: "maxWidth", value: "\(width)"), .init(name: "quality", value: "90")]
-        return components.url
+        var base = server.absoluteString
+        if base.hasSuffix("/") { base.removeLast() }
+        return URL(string: "\(base)/Items/\(id)/Images/\(type)?maxWidth=\(width)&quality=90")
     }
 
     func poster(_ item: Item) -> URL? {
@@ -399,7 +402,13 @@ nonisolated struct Item: Codable, Identifiable, Hashable {
         return parentIndexNumber.map { "S\($0) · É\(index)" } ?? "É\(index)"
     }
     /// Les clés d'`ImageTags` arrivent en minuscule (voir `Jellyfin.decoder`).
-    func has(_ image: String) -> Bool { imageTags?.keys.contains { $0.lowercased() == image.lowercased() } == true }
+    func has(_ image: String) -> Bool {
+        guard let imageTags else { return false }
+        if imageTags[image] != nil { return true }
+        let lower = image.lowercased()
+        if imageTags[lower] != nil { return true }
+        return imageTags.keys.contains { $0.caseInsensitiveCompare(image) == .orderedSame }
+    }
 
     var streams: [MediaStream] { mediaSources?.first?.mediaStreams ?? mediaStreams ?? [] }
     var audioStreams: [MediaStream] { streams.filter { $0.type == "Audio" } }

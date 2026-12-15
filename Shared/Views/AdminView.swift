@@ -9,6 +9,7 @@ struct AdminView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State private var info: SystemInfo?
+    @State private var loadError: String?
     @State private var restarting = false
     @State private var confirmsRestart = false
     @State private var message: String?
@@ -39,6 +40,9 @@ struct AdminView: View {
                     .listRowBackground(Color.clear)
                 }
 
+                if info == nil || loadError != nil {
+                    LoadStatusRow(loadError, retry: load).settingsRow()
+                }
                 Section(titled: "Serveur") {
                     link("Général", "gearshape.fill", .gray) { ServerSettingsView() }
                     link("Bibliothèques", "books.vertical.fill", .orange) { LibrariesAdminView() }
@@ -54,20 +58,21 @@ struct AdminView: View {
 
                 Section {
                     Button { if let url = URL(string: jellyfin.server.absoluteString + "/web/#/dashboard") { openURL(url) } } label: {
-                        row("Tableau de bord complet", "safari.fill", .teal)
+                        SettingsLabel("Tableau de bord complet", "safari.fill", .teal)
                     }
-                    if info?.canSelfRestart != false {
+                    if let info, info.canSelfRestart != false {
                         Button { confirmsRestart = true } label: {
-                            row(restarting ? "Redémarrage…" : "Redémarrer le serveur", "power", .red)
+                            SettingsLabel(restarting ? "Redémarrage…" : "Redémarrer le serveur", "power", .red)
                         }
-                        .disabled(restarting)
+                        .clickDisabled(restarting)
                     }
                 } footer: {
                     Text("Le reste des réglages (lecture, transcodage, extensions, réseau) est dans le tableau de bord web.")
                 }
-                .rowBackground()
+                .settingsRow()
             }
             .pageBackground()
+            .settingsControls()
             .navigationTitle("Admin")
             #if !os(tvOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -83,21 +88,25 @@ struct AdminView: View {
             } message: {
                 Text(message ?? "")
             }
-            .diskFirstTask { if let found = try? await jellyfin.systemInfo() { info = found } }
+            .diskFirstTask { await load() }
             #if DEBUG
-            .navigationDestination(isPresented: $debugGeneral) { ServerSettingsView().pushedListBackground() }
+            .navigationDestination(isPresented: $debugGeneral) { ServerSettingsView().pushedListBackground().settingsControls() }
             #endif
         }
     }
 
     private func link(_ title: String, _ symbol: String, _ color: Color, @ViewBuilder destination: @escaping () -> some View) -> some View {
-        NavigationLink { destination().pushedListBackground() } label: { row(title, symbol, color) }
+        NavigationLink { destination().pushedListBackground().settingsControls() } label: { SettingsLabel(title, symbol, color) }
     }
 
-    private func row(_ title: String, _ symbol: String, _ color: Color) -> some View {
-        HStack(spacing: 12) {
-            IconTile(symbol: symbol, color: color)
-            Text(title)
+    private func load() async {
+        do {
+            let value = try await jellyfin.systemInfo()
+            guard !Task.isCancelled else { return }
+            info = value
+            loadError = nil
+        } catch {
+            if !Task.isCancelled { loadError = error.localizedDescription }
         }
     }
 
@@ -115,21 +124,6 @@ struct AdminView: View {
     }
 }
 
-/// Une icône blanche sur une pastille de couleur, comme dans l'app Réglages.
-struct IconTile: View {
-    let symbol: String
-    let color: Color
-    var size: CGFloat = 30
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: size * 0.5, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(color.gradient, in: .rect(cornerRadius: size * 0.23))
-    }
-}
-
 // MARK: Général
 
 /// Le nom du serveur et la langue des métadonnées : ce qui se règle d'ici. Le reste de la
@@ -137,6 +131,7 @@ struct IconTile: View {
 struct ServerSettingsView: View {
     @Environment(\.jellyfin) private var jellyfin
     @State private var config: [String: Any]?
+    @State private var loadError: String?
     @State private var name = ""
     @State private var language = ""
     @State private var country = ""
@@ -146,7 +141,7 @@ struct ServerSettingsView: View {
     var body: some View {
         Form {
             if config == nil {
-                ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                LoadStatusRow(loadError, retry: load).settingsRow()
             } else {
                 Section(titled: "Serveur") {
                     TextField("Nom du serveur", text: $name)
@@ -166,9 +161,9 @@ struct ServerSettingsView: View {
                 .textInputAutocapitalization(.never)
                 #endif
                 Section {
-                    Button(saving ? "Enregistrement…" : "Enregistrer") { save() }.disabled(saving)
+                    Button(saving ? "Enregistrement…" : "Enregistrer") { save() }.clickDisabled(saving)
                 }
-                .rowBackground()
+                .settingsRow()
             }
         }
         .navigationTitle("Général")
@@ -177,16 +172,23 @@ struct ServerSettingsView: View {
         } message: {
             Text(message ?? "")
         }
-        .task {
-            guard let data = try? await jellyfin.configuration(),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                message = "Configuration introuvable."
-                return
+        .task { if config == nil { await load() } }
+    }
+
+    private func load() async {
+        do {
+            let data = try await jellyfin.configuration()
+            guard !Task.isCancelled else { return }
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw URLError(.cannotParseResponse)
             }
             config = object
+            loadError = nil
             name = object["ServerName"] as? String ?? ""
             language = object["PreferredMetadataLanguage"] as? String ?? ""
             country = object["MetadataCountryCode"] as? String ?? ""
+        } catch {
+            if !Task.isCancelled { loadError = error.localizedDescription }
         }
     }
 
@@ -216,6 +218,9 @@ struct LibrariesAdminView: View {
     @Environment(\.jellyfin) private var jellyfin
     @State private var libraries: [VirtualFolder]?
     @State private var scanning = false
+    @State private var scanError: String?
+    @State private var loadError: String?
+    @State private var refresh = RefreshCoordinator()
 
     var body: some View {
         List {
@@ -223,14 +228,18 @@ struct LibrariesAdminView: View {
                 Button { scan() } label: {
                     Label(scanning ? "Analyse lancée" : "Analyser toutes les bibliothèques", systemImage: "arrow.triangle.2.circlepath")
                 }
-                .disabled(scanning)
+                .clickDisabled(scanning)
             } footer: {
                 Text("Cherche les nouveaux fichiers et met à jour les métadonnées.")
             }
-            .rowBackground()
+            .settingsRow()
 
             Section(titled: "Bibliothèques") {
+                if libraries == nil || loadError != nil {
+                    LoadStatusRow(loadError, retry: load)
+                }
                 if let libraries {
+                    if libraries.isEmpty { Text("Aucune bibliothèque.").foregroundStyle(.secondary) }
                     ForEach(libraries) { library in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
@@ -247,19 +256,29 @@ struct LibrariesAdminView: View {
                         }
                         .padding(.vertical, 2)
                     }
-                } else {
-                    ProgressView()
                 }
             }
             .rowBackground()
         }
         .navigationTitle("Bibliothèques")
+        .alert("Analyse impossible", isPresented: Binding(get: { scanError != nil }, set: { if !$0 { scanError = nil } })) {
+            Button("OK") {}
+        } message: { Text(scanError ?? "") }
         .diskFirstTask { await load() }
         .refreshable { await load() }
     }
 
     private func load() async {
-        if let found = try? await jellyfin.libraries() { libraries = found }
+        await refresh.run {
+            do {
+                let found = try await jellyfin.libraries()
+                guard !Task.isCancelled else { return }
+                libraries = found
+                loadError = nil
+            } catch {
+                if !Task.isCancelled { loadError = error.localizedDescription }
+            }
+        }
     }
 
     private func kind(_ type: String?) -> String {
@@ -276,7 +295,15 @@ struct LibrariesAdminView: View {
 
     private func scan() {
         scanning = true
-        Task { try? await jellyfin.refreshLibraries() }
+        Task {
+            do {
+                try await jellyfin.refreshLibraries()
+                await load()
+            } catch {
+                scanning = false
+                scanError = error.localizedDescription
+            }
+        }
     }
 }
 
@@ -285,10 +312,15 @@ struct LibrariesAdminView: View {
 struct UsersAdminView: View {
     @Environment(\.jellyfin) private var jellyfin
     @State private var users: [AdminUser]?
+    @State private var loadError: String?
 
     var body: some View {
         List {
+            if users == nil || loadError != nil {
+                LoadStatusRow(loadError) { await load() }.settingsRow()
+            }
             if let users {
+                if users.isEmpty { Text("Aucun utilisateur.").foregroundStyle(.secondary).rowBackground() }
                 ForEach(users) { user in
                     HStack(spacing: 12) {
                         Artwork(url: jellyfin.server.appending(path: "Users/\(user.id)/Images/Primary"))
@@ -305,12 +337,21 @@ struct UsersAdminView: View {
                     }
                 }
                 .rowBackground()
-            } else {
-                ProgressView().rowBackground()
             }
         }
         .navigationTitle("Utilisateurs")
-        .diskFirstTask { if let found = try? await jellyfin.users() { users = found } }
+        .diskFirstTask { await load() }
+    }
+
+    private func load() async {
+        do {
+            let found = try await jellyfin.users()
+            guard !Task.isCancelled else { return }
+            users = found
+            loadError = nil
+        } catch {
+            if !Task.isCancelled { loadError = error.localizedDescription }
+        }
     }
 }
 
@@ -319,9 +360,14 @@ struct UsersAdminView: View {
 struct SessionsAdminView: View {
     @Environment(\.jellyfin) private var jellyfin
     @State private var sessions: [SessionInfo]?
+    @State private var loadError: String?
+    @State private var refresh = RefreshCoordinator()
 
     var body: some View {
         List {
+            if sessions == nil || loadError != nil {
+                LoadStatusRow(loadError) { await refresh.run { await load() } }.settingsRow()
+            }
             if let sessions {
                 let playing = sessions.filter { $0.nowPlayingItem != nil }
                 if playing.isEmpty {
@@ -351,17 +397,20 @@ struct SessionsAdminView: View {
                     }
                 }
                 .rowBackground()
-            } else {
-                ProgressView().rowBackground()
             }
         }
         .navigationTitle("En cours de lecture")
-        .task {
-            // Rafraîchi toutes les 5 s tant que la page est ouverte.
-            while !Task.isCancelled {
-                if let found = try? await jellyfin.sessions() { sessions = found }
-                try? await Task.sleep(for: .seconds(5))
-            }
+        .periodicRefresh(every: .seconds(5), using: refresh) { await load() }
+    }
+
+    private func load() async {
+        do {
+            let found = try await jellyfin.sessions()
+            guard !Task.isCancelled else { return }
+            sessions = found
+            loadError = nil
+        } catch {
+            if !Task.isCancelled { loadError = error.localizedDescription }
         }
     }
 }
@@ -371,10 +420,18 @@ struct SessionsAdminView: View {
 struct TasksAdminView: View {
     @Environment(\.jellyfin) private var jellyfin
     @State private var tasks: [TaskInfo]?
+    @State private var loadError: String?
+    @State private var refresh = RefreshCoordinator()
+    @State private var runError: String?
+    @State private var starting: Set<String> = []
 
     var body: some View {
         List {
+            if tasks == nil || loadError != nil {
+                LoadStatusRow(loadError) { await refresh.run { await load() } }.settingsRow()
+            }
             if let tasks {
+                if tasks.isEmpty { Text("Aucune tâche planifiée.").foregroundStyle(.secondary).rowBackground() }
                 let categories = Array(Set(tasks.compactMap(\.category))).sorted()
                 ForEach(categories, id: \.self) { category in
                     Section(titled: category) {
@@ -391,26 +448,33 @@ struct TasksAdminView: View {
                                 }
                                 Spacer()
                                 Button { run(task) } label: { Image(systemName: "play.fill") }
-                                    .buttonStyle(.glass)
+                                    .buttonStyle(.glass).pointer()
                                     .buttonBorderShape(.circle)
                                     .glassLabel()
-                                    .disabled(task.state == "Running")
+                                    .clickDisabled(task.state == "Running" || starting.contains(task.id))
                                     .accessibilityLabel("Lancer \(task.name)")
                             }
                         }
                     }
                     .rowBackground()
                 }
-            } else {
-                ProgressView().rowBackground()
             }
         }
         .navigationTitle("Tâches planifiées")
-        .task {
-            while !Task.isCancelled {
-                if let found = try? await jellyfin.tasks() { tasks = found }
-                try? await Task.sleep(for: .seconds(3))
-            }
+        .periodicRefresh(every: .seconds(3), using: refresh) { await load() }
+        .alert("Lancement impossible", isPresented: Binding(get: { runError != nil }, set: { if !$0 { runError = nil } })) {
+            Button("OK") {}
+        } message: { Text(runError ?? "") }
+    }
+
+    private func load() async {
+        do {
+            let found = try await jellyfin.tasks()
+            guard !Task.isCancelled else { return }
+            tasks = found
+            loadError = nil
+        } catch {
+            if !Task.isCancelled { loadError = error.localizedDescription }
         }
     }
 
@@ -424,9 +488,15 @@ struct TasksAdminView: View {
     }
 
     private func run(_ task: TaskInfo) {
+        guard starting.insert(task.id).inserted else { return }
         Task {
-            try? await jellyfin.runTask(task.id)
-            if let found = try? await jellyfin.tasks() { tasks = found }
+            defer { starting.remove(task.id) }
+            do {
+                try await jellyfin.runTask(task.id)
+                await refresh.run { await load() }
+            } catch {
+                runError = error.localizedDescription
+            }
         }
     }
 }

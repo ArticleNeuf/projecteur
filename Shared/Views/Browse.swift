@@ -21,10 +21,12 @@ struct LibraryHome: View {
                 .padding(.horizontal, Metrics.margin)
                 #endif
                 VStack(spacing: 0) {
-                    NavigationLink(value: LibraryRoute(type: "Movie")) { category("Films", "film") }
-                    NavigationLink(value: LibraryRoute(type: "Series")) { category("Séries", "tv") }
+                    NavigationLink(value: LibraryRoute(type: "Movie")) { LibraryCategory("Films", "film") }
+                    NavigationLink(value: LibraryRoute(type: "Series")) { LibraryCategory("Séries", "tv") }
+                    // Sur iPhone, Suivis n'a pas d'onglet : il est ici, avec la bibliothèque.
+                    NavigationLink(value: FollowingRoute()) { LibraryCategory("Suivis", "heart") }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).pointer()
                 .padding(.horizontal, Metrics.margin)
 
                 if recent?.isEmpty != true {
@@ -55,17 +57,6 @@ struct LibraryHome: View {
         .reloadOnPlayback { await load() }
     }
 
-    private func category(_ title: String, _ symbol: String) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: symbol).font(.title3).foregroundStyle(Color.brand).frame(width: 30)
-            Text(title).font(.title3)
-            Spacer()
-            Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 12)
-        .contentShape(.rect)
-    }
-
     private func load() async {
         let found = try? await jellyfin.items([
             "includeItemTypes": "Movie,Series", "sortBy": "DateCreated", "sortOrder": "Descending", "limit": "24",
@@ -74,6 +65,8 @@ struct LibraryHome: View {
         if let found { recent = found } else if !Jellyfin.fromDisk { recent = recent ?? [] }
     }
 }
+
+struct FollowingRoute: Hashable {}
 
 struct LibraryRoute: Hashable {
     let type: String
@@ -87,26 +80,42 @@ struct LibraryView: View {
     @Environment(\.jellyfin) private var jellyfin
     @Environment(\.openItem) private var open
     /// Toute la bibliothèque, dans l'ordre demandé ; le genre se filtre ici, sans requête.
-    @State private var all: [Item] = []
-    @State private var sections: [LetterSection<Item>] = []
-    @State private var loaded = false
+    @State private var catalogue: Catalogue?
+    @State private var display = LibraryDisplayStore<Display>()
+    private var cachedGenres: [String] { catalogue?.genres ?? [] }
+    private var loaded: Bool { display.value != nil || loadError != nil }
+    private var empty: Bool { catalogue?.items.isEmpty ?? true }
+    @State private var loadError: String?
+    @State private var generation = 0
     /// Par titre d'abord, avec la réglette, comme les albums de Platine ; un tri par bibliothèque.
     @AppStorage private var sort: Sort
     /// Choisir de nouveau le tri en cours l'inverse, comme dans l'app TV.
     @AppStorage private var ascending: Bool
     @State private var genre: String?
-    /// Sur Apple TV, par titre, année ou note : la grille d'un seul tenant, ou en sections.
+    /// « Pas vus » ou « Vus » ; vide : tout. Retenu par bibliothèque, comme le tri.
+    @AppStorage private var watched: String
+    /// Le champ de l'en-tête : filtre les titres déjà chargés, sans requête.
+    @State private var query = ""
+    /// Par titre, année ou note : la grille d'un seul tenant, ou en sections.
     @AppStorage private var sectioned: Bool
 
-    init(type: String, title: String) {
+    /// `genre` : la liste ouverte déjà filtrée (une tuile « Explorer » de la recherche).
+    init(type: String, title: String, genre: String? = nil) {
         self.type = type
         self.title = title
+        _genre = State(initialValue: genre)
         _sort = AppStorage(wrappedValue: .name, "sort-\(type)")
         _ascending = AppStorage(wrappedValue: true, "ascending-\(type)")
+        _watched = AppStorage(wrappedValue: "", "watched-\(type)")
+        #if os(tvOS)
         _sectioned = AppStorage(wrappedValue: false, "sectioned-\(type)")
+        #else
+        // Avant, par titre, c'était toujours les sections par lettre et leur réglette.
+        _sectioned = AppStorage(wrappedValue: true, "sectioned-\(type)")
+        #endif
     }
 
-    enum Sort: String, CaseIterable {
+    nonisolated enum Sort: String, CaseIterable, Sendable {
         case added = "DateCreated", name = "SortName", year = "ProductionYear", rating = "CommunityRating"
         var label: String {
             switch self { case .added: "Ajout récent"; case .name: "Titre"; case .year: "Année"; case .rating: "Note" }
@@ -116,8 +125,58 @@ struct LibraryView: View {
         }
     }
 
-    private var items: [Item] { genre.map { genre in all.filter { $0.genres?.contains(genre) == true } } ?? all }
-    private var genres: [String] { Array(Set(all.flatMap { $0.genres ?? [] })).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+    nonisolated private struct Order: Equatable, Sendable {
+        let sort: Sort
+        let ascending: Bool
+    }
+
+    nonisolated private struct Catalogue: Sendable {
+        let revision = UUID()
+        let order: Order
+        let fromDisk: Bool
+        let items: [Item]
+        let index: [LetterSection<Item>]
+        let genres: [String]
+    }
+
+    nonisolated private struct Filter: Equatable, Sendable {
+        let revision: UUID?
+        let genre: String?
+        let watched: String
+        let search: String
+        let sectioned: Bool
+    }
+
+    nonisolated private struct Display: Sendable {
+        let filter: Filter
+        let isEmpty: Bool
+        let letters: [LetterSection<Item>]
+        let groups: [(title: String?, items: [Item])]
+    }
+
+    private var order: Order { Order(sort: sort, ascending: ascending) }
+    private var filter: Filter {
+        Filter(revision: catalogue?.revision, genre: genre, watched: watched,
+               search: query.trimmingCharacters(in: .whitespaces), sectioned: sectioned)
+    }
+
+    @concurrent private static func makeDisplay(_ catalogue: Catalogue, _ filter: Filter) async -> Display {
+        let unfiltered = filter.genre == nil && filter.watched.isEmpty && filter.search.isEmpty
+        func matches(_ item: Item) -> Bool {
+            (filter.genre.map { item.genres?.contains($0) == true } ?? true)
+                && (filter.watched.isEmpty || item.played == (filter.watched == "played"))
+                && (filter.search.isEmpty || item.title.localizedStandardContains(filter.search))
+        }
+        #if !os(tvOS)
+        if filter.sectioned, catalogue.order.sort == .name, catalogue.order.ascending, !catalogue.index.isEmpty {
+            let letters = unfiltered ? catalogue.index : Alphabet.filtered(catalogue.index, including: matches)
+            return Display(filter: filter, isEmpty: letters.isEmpty, letters: letters, groups: [])
+        }
+        #endif
+        let items = unfiltered ? catalogue.items : catalogue.items.filter(matches)
+        let groups = buildGroups(items, sectioned: filter.sectioned, sort: catalogue.order.sort)
+        return Display(filter: filter, isEmpty: items.isEmpty, letters: [], groups: groups)
+    }
 
     private func choose(_ new: Sort) {
         if sort == new { ascending.toggle() } else { sort = new; ascending = new == .name }
@@ -125,33 +184,25 @@ struct LibraryView: View {
 
     var body: some View {
         content
+            #if os(tvOS)
             .navigationTitle(genre ?? title)
-            #if !os(tvOS)
-            .toolbar {
-                Menu("Trier", systemImage: "arrow.up.arrow.down") {
-                    Section("Trier par") {
-                        ForEach(Sort.allCases, id: \.self) { option in
-                            Button { choose(option) } label: {
-                                if sort == option {
-                                    Label(option.label, systemImage: ascending ? "chevron.up" : "chevron.down")
-                                } else {
-                                    Text(option.label)
-                                }
-                            }
-                        }
-                    }
-                    if !genres.isEmpty {
-                        Picker("Genre", selection: $genre) {
-                            Text("Tous les genres").tag(String?.none)
-                            ForEach(genres, id: \.self) { Text($0).tag(String?.some($0)) }
-                        }
-                        .pickerStyle(.menu)
-                    }
+            #else
+            .collectionHeader(title, query: $query,
+                              prompt: type == "Movie" ? "Rechercher dans les films" : type == "Series" ? "Rechercher dans les séries" : "Rechercher") {
+                sortMenu
+                if sort != .added {
+                    CollectionModeButton(sectioned: $sectioned, base: .grid)
                 }
+            } below: {
+                genreChips
             }
             #endif
-            .diskFirstTask(id: "\(sort.rawValue)\(ascending)") { await load() }
-            .onChange(of: genre) { Task { sections = await Self.letters(items, byName: sort == .name && ascending) } }
+            .task(id: filter) {
+                guard let catalogue, display.value?.filter != filter else { return }
+                let requested = filter
+                await display.update { await Self.makeDisplay(catalogue, requested) }
+            }
+            .task(id: order) { await changeOrder() }
             .refreshable { await load() }
             .reloadOnPlayback { await load() }
     }
@@ -160,36 +211,52 @@ struct LibraryView: View {
         #if os(tvOS)
         // Comme la bibliothèque de l'app TV : les tris et les genres en liste étroite à gauche, sous
         // l'onglet, et la grille de petites affiches sur tout le reste.
-        FilterPage {
+        TVFilterPage {
+            Section {
+                ForEach(Sort.allCases, id: \.self) { option in
+                    Button { genre = nil; choose(option) } label: {
+                        FilterRow(title: option.label, symbol: option.symbol) {
+                            if genre == nil, sort == option {
+                                Image(systemName: ascending ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            // Comme les puces de l'iPhone et du Mac : un second clic relâche le filtre.
+            Section {
+                ForEach([("Pas vus", "unplayed", "eye.slash"), ("Vus", "played", "eye")], id: \.1) { name, value, symbol in
+                    Button { watched = watched == value ? "" : value } label: {
+                        FilterRow(title: name, symbol: symbol) {
+                            if watched == value { Image(systemName: "checkmark").font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            } header: {
+                FilterTitle("Vus")
+            }
+            if !cachedGenres.isEmpty {
                 Section {
-                    ForEach(Sort.allCases, id: \.self) { option in
-                        Button { genre = nil; choose(option) } label: {
-                            FilterRow(title: option.label, symbol: option.symbol) {
-                                if genre == nil, sort == option {
-                                    Image(systemName: ascending ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.secondary)
-                                }
+                    ForEach(cachedGenres, id: \.self) { name in
+                        Button { genre = name } label: {
+                            FilterRow(title: name, symbol: Self.symbol(genre: name)) {
+                                if genre == name { Image(systemName: "checkmark").font(.caption).foregroundStyle(.secondary) }
                             }
                         }
                     }
+                } header: {
+                    FilterTitle("Genres")
                 }
-                if !genres.isEmpty {
-                    Section {
-                        ForEach(genres, id: \.self) { name in
-                            Button { genre = name } label: {
-                                FilterRow(title: name, symbol: Self.symbol(genre: name)) {
-                                    if genre == name { Image(systemName: "checkmark").font(.caption).foregroundStyle(.secondary) }
-                                }
-                            }
-                        }
-                    } header: {
-                        SectionTitle("Genres").padding(.top, 20).padding(.bottom, 6).padding(.leading, -11)
-                    }
-                }
-            } content: {
+            }
+        } content: {
             Group {
-                if loaded {
+                if let loadError, empty {
+                    CollectionStatus.failed("Impossible de charger la bibliothèque", description: loadError)
+                } else if loaded, empty {
+                    CollectionStatus.empty("Bibliothèque vide", systemImage: "square.stack")
+                } else if loaded {
                     // Grille ou sections en haut à droite ; rien à regrouper par ajout.
-                    PosterGridTV(sections: groups, size: Self.tvPoster,
+                    PosterGridTV(sections: display.value?.groups ?? [], size: Self.tvPoster,
                                  toggle: sort == .added ? nil : .init(title: sectioned ? "Sections" : "Grille",
                                                                      symbol: sectioned ? "rectangle.grid.1x2" : "square.grid.3x3") { sectioned.toggle() },
                                  prefetch: { jellyfin.poster($0) }, select: { open($0) }) { item, focused in
@@ -200,32 +267,49 @@ struct LibraryView: View {
                     ScrollView { SkeletonGrid(count: 24).padding(.vertical) }
                 }
             }
-            // Un quart de l'écart avec la liste en moins : la place va aux affiches.
-            .padding(.leading, -20)
         }
         #else
-        if sort == .name, ascending, !sections.isEmpty {
-            // La grille par lettre de Coulisse, celle des albums de Platine, avec sa réglette.
-            LetterGrid(sections, columns: PosterGrid.columns, spacing: Metrics.spacing * 1.5, margin: Metrics.margin,
-                       titleSize: Metrics.shelfTitle) { ItemCard(item: $0) }
+        if !loaded {
+            ScrollView { SkeletonGrid(count: 24, layout: Self.gridLayout).padding(.vertical) }
+                .scrollIndicators(.never)
+        } else if display.value?.isEmpty != false {
+            ScrollView { Color.clear.frame(height: 1) }
+                .overlay {
+                    if empty, let loadError {
+                        CollectionStatus.failed("Impossible de charger la bibliothèque", description: loadError)
+                    } else if empty {
+                        CollectionStatus.empty("Bibliothèque vide", systemImage: "square.stack")
+                    } else {
+                        CollectionStatus.filtered { query = ""; watched = ""; genre = nil }
+                    }
+                }
+        } else if let visibleSections = display.value?.letters, !visibleSections.isEmpty {
+            LetterGrid(visibleSections, layout: Self.gridLayout, titleSize: Metrics.shelfTitle) {
+                ItemCard(item: $0, size: Self.poster)
+            }
         } else {
-            grid
+            ScrollView {
+                MediaGrid(layout: Self.gridLayout) {
+                    MediaSections(display.value?.groups ?? [], titleSize: Metrics.shelfTitle) { item in
+                        ItemCard(item: item, size: Self.poster)
+                    }
+                }
+                .padding(.vertical)
+            }
+            .scrollIndicators(.never)
         }
         #endif
     }
 
-    #if os(tvOS)
     /// La grille d'un seul tenant, ou des sections qui se suivent dans l'ordre du tri : la lettre,
     /// l'année, la note (arrondie à l'unité).
-    private var groups: [(title: String?, items: [Item])] {
+    nonisolated private static func buildGroups(_ items: [Item], sectioned: Bool, sort: Sort) -> [(title: String?, items: [Item])] {
         guard sectioned, sort != .added else { return [(nil, items)] }
         var found: [(title: String?, items: [Item])] = []
         for item in items {
             let title: String
             switch sort {
-            case .name:
-                let first = item.title.first.map { String($0).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).uppercased() } ?? "#"
-                title = first.first?.isLetter == true ? first : "#"
+            case .name: title = Alphabet.letter(of: item.title)
             case .year: title = item.productionYear.map(String.init) ?? "Sans année"
             case .rating: title = item.communityRating.map { "★ \(Int($0))" } ?? "Sans note"
             case .added: title = ""
@@ -235,6 +319,7 @@ struct LibraryView: View {
         return found
     }
 
+    #if os(tvOS)
     /// Six affiches par ligne, aussi grandes que la place le permet.
     static let tvPoster: CGFloat = 186
 
@@ -267,318 +352,107 @@ struct LibraryView: View {
     }
     #endif
 
-    private var grid: some View {
-        ScrollView {
-            if !loaded { SkeletonGrid(count: 24).padding(.vertical) }
-            PosterGrid(items: items).padding(.vertical)
+    #if !os(tvOS)
+    /// « Titre ↑ » : le tri en cours en clair ; le rechoisir inverse l'ordre. Le titre commence de A à Z,
+    /// le reste du plus récent (ou mieux noté) au moins.
+    private var sortMenu: some View {
+        SortMenu(Sort.allCases.map { SortOption($0, $0.label, symbol: $0.symbol, ascendingFirst: $0 == .name) },
+                 selection: $sort, ascending: $ascending)
+    }
+
+    /// « Pas vus » et « Vus » fixes à gauche ; les genres défilent à côté, « Tous » d'abord, la puce
+    /// choisie pleine, comme l'app TV.
+    private var genreChips: some View {
+        FilterBar {
+            watchedChip("Pas vus", "unplayed")
+            watchedChip("Vus", "played")
+        } scrolling: {
+            chip("Tous", nil)
+            ForEach(cachedGenres, id: \.self) { chip($0, $0) }
         }
     }
+
+    /// Un second appui relâche le filtre.
+    private func watchedChip(_ name: String, _ value: String) -> some View {
+        FilterChip(name, selected: watched == value) { watched = watched == value ? "" : value }
+    }
+
+    private func chip(_ name: String, _ value: String?) -> some View {
+        FilterChip(name, selected: genre == value) { genre = value }
+    }
+
+    /// Les affiches de bibliothèque sont plus petites que celles des rayons.
+    static let poster: CGFloat = Metrics.wide ? 150 : 98
+    static var gridLayout: MediaGridLayout {
+        PosterGrid.layout(size: poster, margin: Screen.listMargin)
+    }
+    #endif
 
     // ponytail: toute la bibliothèque d'un coup (quelques Mo pour 5 000 titres) ; paginer
     // avec startIndex/limit si de très grosses bibliothèques rament.
-    private func load() async {
-        guard let found = try? await jellyfin.items([
-            "includeItemTypes": type, "sortBy": sort.rawValue + ",SortName",
-            "sortOrder": ascending ? "Ascending" : "Descending", "fields": "Genres", "enableImageTypes": "Primary",
-        ]) else {
-            if !Jellyfin.fromDisk { loaded = true }
+    private func changeOrder() async {
+        let requested = order
+        if let catalogue, catalogue.order.sort == requested.sort,
+           catalogue.order.ascending != requested.ascending, !catalogue.items.isEmpty {
+            generation &+= 1
+            let ticket = generation
+            let reversed = await Self.reversed(catalogue, order: requested)
+            guard !Task.isCancelled, generation == ticket, requested == order, jellyfin.cache.isValid else { return }
+            self.catalogue = reversed
+            // Inverser le tri annule aussi la tâche qui devait actualiser la copie locale.
+            if catalogue.fromDisk { await load() }
             return
         }
-        all = found
-        // Ranger quelques milliers de titres par lettre : hors du fil principal.
-        sections = await Self.letters(items, byName: sort == .name && ascending)
-        loaded = true
+        await CachedLoad.run { await load() }
+    }
+
+    @concurrent private static func reversed(_ catalogue: Catalogue, order: Order) async -> Catalogue {
+        let items = Array(catalogue.items.reversed())
+        var letters = catalogue.index
+        #if !os(tvOS)
+        if order.sort == .name && order.ascending && letters.isEmpty {
+            letters = Alphabet.sections(items) { $0.title }
+        }
+        #endif
+        return Catalogue(order: order, fromDisk: catalogue.fromDisk,
+                         items: items, index: letters, genres: catalogue.genres)
+    }
+
+    private func load() async {
+        generation &+= 1
+        let ticket = generation
+        let requested = order
+        let requestedSort = requested.sort
+        let requestedAscending = requested.ascending
+        do {
+            let found = try await jellyfin.items([
+                "includeItemTypes": type, "sortBy": requestedSort.rawValue + ",SortName",
+                "sortOrder": requestedAscending ? "Ascending" : "Descending", "fields": "Genres", "enableImageTypes": "Primary",
+            ])
+            let (letters, genreList) = await Self.prepare(found, needsIndex: requestedSort == .name && requestedAscending)
+            guard !Task.isCancelled, generation == ticket, requested == order, jellyfin.cache.isValid else { return }
+            catalogue = Catalogue(order: requested, fromDisk: Jellyfin.fromDisk,
+                                  items: found, index: letters, genres: genreList)
+            loadError = nil
+        } catch {
+            guard !Jellyfin.fromDisk, !Task.isCancelled, generation == ticket else { return }
+            loadError = error.localizedDescription
+        }
     }
 
     @concurrent
-    private static func letters(_ items: [Item], byName: Bool) async -> [LetterSection<Item>] {
-        byName ? Alphabet.sections(items, name: \.title) : []
-    }
-}
-
-/// La recherche, comme dans Platine : les recherches récentes, puis ce qu'on a dans la
-/// bibliothèque, et ce qu'on peut demander à Seerr. Des squelettes dès la première lettre.
-struct SearchView: View {
-    @Environment(\.jellyfin) private var jellyfin
-    @Environment(\.seerr) private var seerr
-    @Environment(\.openItem) private var open
-    @State private var text = {
-        #if DEBUG
-        UserDefaults.standard.string(forKey: "debugQuery") ?? ""
-        #else
-        ""
-        #endif
-    }()
-    @State private var results: [Item] = []
-    @State private var requestable: [SeerrMedia] = []
-    @State private var loadingLibrary = false
-    @State private var loadingSeerr = false
-    @State private var recents = SearchHistory.load()
-
-    private var query: String { text.trimmingCharacters(in: .whitespaces) }
-    private var titles: [Item] { results.filter { $0.type != "Episode" } }
-    private var episodes: [Item] { results.filter { $0.type == "Episode" } }
-
-    var body: some View {
-        List {
-            #if !os(tvOS)
-            // Le titre et le champ dans la page : de l'air au-dessus, et entre les deux.
-            VStack(alignment: .leading, spacing: 14) {
-                PageTitle("Rechercher")
-                SearchField(text: $text, prompt: "Un film, une série, un épisode…") { remember(query) }
-            }
-            .listRowBackground(Color.clear)
-            .noRowSeparator()
-            #endif
-            if query.isEmpty { recentSearches }
-            if loadingLibrary, results.isEmpty { skeleton("Dans votre bibliothèque") }
-            if !titles.isEmpty {
-                heading("Dans votre bibliothèque")
-                ForEach(titles) { item in
-                    Button { open(item) } label: {
-                        ResultRow(image: jellyfin.poster(item), title: item.title,
-                                  subtitle: [item.type == "Series" ? "Série" : "Film", item.productionYear.map(String.init)]
-                                    .compactMap(\.self).joined(separator: " · ")) {
-                            if item.played { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                }
-            }
-            if !episodes.isEmpty {
-                heading("Épisodes")
-                ForEach(episodes) { item in
-                    Button { PlayerController.play(item, with: jellyfin) } label: {
-                        ResultRow(image: jellyfin.landscape(item), title: item.title, wide: true,
-                                  subtitle: [item.seriesName, item.episodeLabel].compactMap(\.self).joined(separator: " · ")) {
-                            Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(.white)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                }
-            }
-            if loadingSeerr, requestable.isEmpty, seerr != nil { skeleton("À demander") }
-            if !requestable.isEmpty {
-                heading("À demander")
-                ForEach(requestable) { media in
-                    Button { open(media) } label: {
-                        ResultRow(image: media.poster, title: media.displayTitle,
-                                  subtitle: [media.kind == "movie" ? "Film" : "Série", media.year].compactMap(\.self).joined(separator: " · ")) {
-                            RequestBadge(media: media)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                }
-            }
+    private static func prepare(_ items: [Item], needsIndex: Bool) async -> ([LetterSection<Item>], [String]) {
+        var genreSet = Set<String>()
+        for item in items {
+            if let genres = item.genres { genreSet.formUnion(genres) }
         }
-        .listStyle(.plain)
+        let sortedGenres = genreSet.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         #if !os(tvOS)
-        .scrollDismissesKeyboard(.immediately)
-        #endif
-        .overlay {
-            if !query.isEmpty, !loadingLibrary, !loadingSeerr, results.isEmpty, requestable.isEmpty {
-                ContentUnavailableView.search(text: query)
-            }
-        }
-        .pageBackground()
-        #if os(tvOS)
-        .navigationTitle("Rechercher")
-        .searchable(text: $text, prompt: "Un film, une série, un épisode…")
+        let letters = needsIndex ? Alphabet.sections(items) { $0.title } : []
+        return (letters, sortedGenres)
         #else
-        .underEmptyBar()
-        .titleAfterHeader("Rechercher", after: 60)
-        #endif
-        .task(id: query) { await search(query) }
-    }
-
-    private func heading(_ title: String) -> some View {
-        Text(title).font(.display(Metrics.shelfTitle, relativeTo: .title3))
-            .padding(.top, 4)
-            .listRowBackground(Color.clear)
-            .noRowSeparator()
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private func search(_ query: String) async {
-        guard !query.isEmpty else {
-            results = []
-            requestable = []
-            loadingLibrary = false
-            loadingSeerr = false
-            return
-        }
-        // Le squelette dès la première lettre, sans attendre la fin de la frappe.
-        loadingLibrary = true
-        loadingSeerr = seerr != nil
-        try? await Task.sleep(for: .milliseconds(300))
-        guard !Task.isCancelled else { return }
-        results = []
-        requestable = []
-        async let local: Void = searchLibrary(query)
-        async let remote: Void = searchSeerr(query)
-        _ = await (local, remote)
-        // Une recherche qu'on laisse à l'écran est gardée : pas les « du », « dun »… de la frappe.
-        try? await Task.sleep(for: .seconds(2))
-        if !Task.isCancelled, !results.isEmpty || !requestable.isEmpty { remember(query) }
-    }
-
-    private func searchLibrary(_ query: String) async {
-        let found = try? await jellyfin.items(["searchTerm": query, "includeItemTypes": "Movie,Series,Episode", "limit": "60"])
-        guard !Task.isCancelled else { return }
-        results = found ?? []
-        loadingLibrary = false
-    }
-
-    /// Ce que Seerr connaît et qu'on n'a pas encore en entier.
-    private func searchSeerr(_ query: String) async {
-        guard let seerr else { return }
-        let found = try? await seerr.search(query)
-        guard !Task.isCancelled else { return }
-        requestable = (found ?? []).filter { $0.status < 5 }
-        loadingSeerr = false
-    }
-
-    private func remember(_ query: String) {
-        guard !query.isEmpty else { return }
-        recents = SearchHistory.adding(query, to: recents)
-        SearchHistory.save(recents)
-    }
-
-    // MARK: Recherches récentes
-
-    @ViewBuilder
-    private var recentSearches: some View {
-        if !recents.isEmpty {
-            HStack {
-                Text("Recherches récentes").font(.display(Metrics.shelfTitle, relativeTo: .title3)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Effacer") {
-                    recents = []
-                    SearchHistory.save([])
-                }
-                .font(.subheadline)
-                .buttonStyle(.borderless)
-            }
-            .listRowBackground(Color.clear)
-            .noRowSeparator()
-            ForEach(recents, id: \.self) { recent in
-                HStack(spacing: 12) {
-                    Button { text = recent } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "clock.arrow.circlepath").foregroundStyle(Color.brand)
-                            Text(recent).lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.primary)
-                    Button { forget(recent) } label: { Image(systemName: "xmark").font(.caption) }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Retirer \(recent)")
-                }
-                .listRowBackground(Color.clear)
-            }
-        }
-    }
-
-    private func forget(_ recent: String) {
-        recents.removeAll { $0 == recent }
-        SearchHistory.save(recents)
-    }
-
-    @ViewBuilder
-    private func skeleton(_ title: String) -> some View {
-        heading(title)
-        ForEach(0 ..< 3, id: \.self) { _ in
-            HStack(spacing: 12) {
-                RoundedRectangle(cornerRadius: 6).fill(Color.base300).frame(width: 44, height: 66)
-                VStack(alignment: .leading, spacing: 8) {
-                    RoundedRectangle(cornerRadius: 4).fill(Color.base300).frame(width: 160, height: 14)
-                    RoundedRectangle(cornerRadius: 4).fill(Color.base300).frame(width: 90, height: 11)
-                }
-            }
-            .skeletonPulse()
-            .listRowBackground(Color.clear)
-            .accessibilityHidden(true)
-        }
-    }
-}
-
-/// Une ligne de résultat : l'image, le titre, une ligne d'infos, et ce qu'on veut à droite.
-struct ResultRow<Accessory: View>: View {
-    let image: URL?
-    let title: String
-    var wide = false
-    let subtitle: String
-    @ViewBuilder var accessory: Accessory
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Artwork(url: image)
-                .frame(width: wide ? 88 : 44, height: wide ? 50 : 66)
-                .clipShape(.rect(cornerRadius: 6))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline).lineLimit(1)
-                Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            accessory
-        }
-        .contentShape(.rect)
-    }
-}
-
-/// Demander depuis la liste, comme le bouton de Platine : + ; l'horloge une fois demandé.
-struct RequestBadge: View {
-    let media: SeerrMedia
-    @Environment(\.seerr) private var seerr
-    @Environment(\.openItem) private var open
-    @State private var requested = false
-
-    var body: some View {
-        let pending = requested || media.status >= 2
-        Button {
-            // Une série se demande saison par saison, depuis sa fiche.
-            if media.kind == "tv" { return open(media) }
-            Task { if (try? await seerr?.request(media)) != nil { requested = true } }
-        } label: {
-            Image(systemName: pending ? "clock" : "plus").font(.headline).frame(width: 30, height: 30)
-        }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .glassLabel()
-        .disabled(pending)
-        .accessibilityLabel(pending ? "Déjà demandé" : "Demander")
-    }
-}
-
-extension View {
-    /// Sans trait de séparation ; tvOS n'en a pas.
-    @ViewBuilder func noRowSeparator() -> some View {
-        #if os(tvOS)
-        self
-        #else
-        listRowSeparator(.hidden)
+        return ([], sortedGenres)
         #endif
     }
-}
 
-/// Les dernières recherches, gardées sur l'appareil.
-enum SearchHistory {
-    static let key = "searchHistory"
-    private static let limit = 15
-
-    static func load() -> [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
-    static func save(_ recents: [String]) { UserDefaults.standard.set(recents, forKey: key) }
-
-    /// En tête de liste, sans doublon (« Dune » et « dune » comptent pour un), et limité.
-    static func adding(_ query: String, to recents: [String]) -> [String] {
-        let others = recents.filter { $0.compare(query, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame }
-        return Array(([query] + others).prefix(limit))
-    }
 }

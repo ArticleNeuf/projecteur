@@ -10,18 +10,6 @@ extension Palette {
 }
 
 extension View {
-    /// Une ligne de liste ou de réglages sur l'indigo de l'app, pas sur le gris d'iOS.
-    /// L'Apple TV garde son fond de focus.
-    func rowBackground() -> some View {
-        #if os(tvOS)
-        self
-        #else
-        listRowBackground(Color.base200)
-        #endif
-    }
-}
-
-extension View {
     /// Le texte d'un bouton de verre en blanc, comme partout dans iOS : la couleur de marque y serait illisible.
     /// L'Apple TV garde le sien, qui s'inverse au focus.
     func glassLabel() -> some View {

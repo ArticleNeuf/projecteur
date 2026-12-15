@@ -21,7 +21,8 @@ final class PlayerModel {
     var showsSkipIntro = false
     var showsNextEpisode = false
     var canPictureInPicture = false
-    var controlsVisible = true
+    /// Comme le système : la barre d'état (heure, batterie) paraît avec les commandes.
+    var controlsVisible = true { didSet { controller?.setNeedsStatusBarAppearanceUpdate() } }
     /// Pendant qu'on glisse sur la barre : la position visée, pas encore envoyée au lecteur.
     var scrubbing: Double?
     /// Sous la souris, sans clic (Mac, iPad avec un pointeur) : l'aperçu de cet endroit.
@@ -45,6 +46,11 @@ final class PlayerModel {
     static let rates: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
     func show(_ item: Item) {
+        scrubbing = nil
+        hovering = nil
+        preview = nil
+        showsSkipIntro = false
+        showsNextEpisode = false
         let episode = item.type == "Episode"
         title = item.title
         subtitle = episode ? [item.seriesName, item.episodeLabel].compactMap(\.self).joined(separator: " · ") : nil
@@ -97,33 +103,43 @@ final class PlayerModel {
     var endTime: Date { .now + max(0, duration - elapsed) / Double(max(rate, 0.1)) }
 }
 
-/// Les commandes du lecteur : en haut fermer, PiP, AirPlay et le son ; au centre −10 s, lecture,
-/// +30 s ; en bas le titre, les pistes et la qualité, la barre et l'heure de fin.
+/// Les commandes du lecteur, copie de celles du système (iOS 27, mesurées dans le simulateur avec
+/// `-debugNativePlayer`) : en haut fermer, PiP et AirPlay dans des ronds de verre, le son à droite ; au
+/// centre −10 s, lecture, +10 s ; en bas le titre, les réglages (« … » en portrait, une pastille en
+/// paysage) et la barre dans une capsule de verre. L'image s'assombrit sous les commandes.
 struct PlayerControls: View {
     @Bindable var model: PlayerModel
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    /// La souris est sur la bulle du son : la barre de volume en sort.
-    @State private var volumeOpen = false
-
-    /// Un iPhone en portrait : peu de largeur pour les menus.
+    /// Un iPhone en portrait : peu de largeur, les réglages passent dans « … ».
     private var portrait: Bool { horizontalSizeClass == .compact && verticalSizeClass == .regular }
 
     var body: some View {
         ZStack {
-            // Comme le lecteur natif : l'image reste visible, seuls le haut et le bas s'assombrissent.
-            LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .black.opacity(0.1), location: 0.3),
-                                   .init(color: .black.opacity(0.1), location: 0.6), .init(color: .black.opacity(0.7), location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-                .opacity(model.controlsVisible ? 1 : 0)
+            // Comme le système : toute l'image s'assombrit sous les commandes (pas sur Mac).
+            Color.black.opacity(model.controlsVisible && !Self.mac ? 0.35 : 0)
                 .ignoresSafeArea()
                 .contentShape(.rect)
                 .onTapGesture { model.toggleControls() }
 
             if model.controlsVisible {
-                // Le verre des pastilles et des boutons rendu ensemble, comme les commandes du système.
-                GlassEffectContainer { controls }.transition(.opacity)
+                // Les bords du système : la zone sûre, mais au moins 21 pt sur les côtés et 24 en haut et en bas.
+                GeometryReader { proxy in
+                    let insets = proxy.safeAreaInsets
+                    GlassEffectContainer {
+                        if Self.mac {
+                            macControls
+                        } else {
+                            ZStack {
+                                controls(insets)
+                                centerButtons
+                            }
+                        }
+                    }
+                    .ignoresSafeArea()
+                }
+                .transition(.opacity)
             }
 
             if model.isBuffering, !model.controlsVisible {
@@ -142,126 +158,189 @@ struct PlayerControls: View {
                     .frame(height: 48)
                     .background(Color(white: 0.95), in: .rect(cornerRadius: 9))
                     .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).pointer()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    // Juste au-dessus du titre et des menus quand les commandes sont là.
-                    .padding(.bottom, model.controlsVisible ? (Self.mac ? 132 : 120) : 40)
-                    .padding(.trailing, Self.mac ? 20 : 24)
+                    // Juste au-dessus du titre et des réglages quand les commandes sont là.
+                    .padding(.bottom, model.controlsVisible ? 130 : 40)
+                    .padding(.trailing, 21)
             }
         }
         .foregroundStyle(.white)
         .tint(.white)
+        .animation(.easeOut(duration: 0.2), value: model.controlsVisible)
+        // Sur Mac, comme le système : la souris qui bouge fait paraître les commandes.
+        .onContinuousHover { phase in
+            guard Self.mac, case .active = phase else { return }
+            if !model.controlsVisible { model.controlsVisible = true }
+            model.scheduleHide()
+        }
     }
 
-    private var controls: some View {
+    // MARK: Mac
+
+    /// Le lecteur du Mac (Catalyst) : en haut fermer, PiP et AirPlay, le volume ; en bas une seule capsule
+    /// (−15 s, lecture, +15 s, temps, barre, réglages). Ni titre, ni boutons au centre.
+    private var macControls: some View {
         VStack(spacing: 0) {
-            // En haut, comme l'app TV d'Apple sur Mac : une pastille à gauche (fermer, PiP, AirPlay), le
-            // volume à droite.
             HStack(spacing: 12) {
+                circle("xmark", "Fermer", size: 35, font: .system(size: 15, weight: .semibold)) { model.controller?.closePlayer() }
                 HStack(spacing: 0) {
-                    Button { model.controller?.closePlayer() } label: {
-                        Image(systemName: "xmark").font(Self.icon).frame(width: Self.iconBox, height: Self.iconBox)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Fermer")
                     if model.canPictureInPicture {
                         Button { model.controller?.togglePictureInPicture() } label: {
-                            Image(systemName: "pip.enter").font(Self.icon).frame(width: Self.iconBox, height: Self.iconBox)
+                            Image(systemName: "pip.enter").font(.system(size: 15, weight: .medium)).frame(width: 45, height: 35).contentShape(.rect)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain).pointer()
                         .accessibilityLabel("Image dans l'image")
                     }
-                    AirPlayButton().font(Self.icon).frame(width: Self.iconBox, height: Self.iconBox)
+                    AirPlayButton().font(.system(size: 15, weight: .medium)).frame(width: 45, height: 35)
                 }
-                .padding(.horizontal, 4)
                 .glassEffect(.regular.interactive(), in: .capsule)
                 Spacer()
-                // Le haut-parleur ; la barre de volume sort de sa bulle au survol (Mac), toujours là au doigt.
-                let showsVolume = !Self.mac || volumeOpen || model.adjustingVolume || Self.debugAwake
-                HStack(spacing: 6) {
+                HStack(spacing: 10) {
+                    VolumeBar(model: model).frame(width: 140)
                     Button { model.controller?.toggleMute() } label: {
-                        Image(systemName: model.isMuted ? "speaker.slash.fill" : "speaker.wave.3.fill")
-                            .font(Self.icon)
-                            .frame(width: Self.iconBox, height: Self.iconBox)
+                        Image(systemName: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 15, weight: .medium)).frame(width: 24, height: 35).contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).pointer()
                     .accessibilityLabel(model.isMuted ? "Remettre le son" : "Couper le son")
-                    .padding(.horizontal, showsVolume ? 0 : 4)
-                    .padding(.leading, showsVolume ? 4 : 0)
-                    if showsVolume {
-                        VolumeBar(model: model).frame(width: 120).padding(.trailing, 14)
-                            // Elle glisse depuis le haut-parleur en apparaissant, sans sortir de la bulle.
-                            .transition(.opacity.combined(with: .offset(x: -24)))
-                    }
                 }
-                .clipShape(.capsule)
+                .padding(.horizontal, 14)
+                .frame(height: 35)
                 .glassEffect(.regular.interactive(), in: .capsule)
-                .onHover { inside in
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { volumeOpen = inside }
-                }
-                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: showsVolume)
             }
-
+            .padding(.horizontal, 9)
+            .padding(.top, 40)
             Spacer()
+            HStack(spacing: 12) {
+                // Les trois boutons à 32 pt d'axe en axe, le premier à 15 pt du bord, comme le système.
+                HStack(spacing: 6) {
+                    macButton("gobackward.15", "Reculer de 15 secondes") { model.controller?.skip(-15) }
+                    macButton(model.isPlaying ? "pause.fill" : "play.fill", model.isPlaying ? "Pause" : "Lecture", size: 18) {
+                        model.controller?.togglePlay()
+                    }
+                    macButton("goforward.15", "Avancer de 15 secondes") { model.controller?.skip(15) }
+                }
+                .padding(.leading, -12)
+                Text(Self.time(model.scrubbing ?? model.elapsed)).padding(.leading, 7)
+                Scrubber(model: model)
+                Text("−" + Self.time(max(0, model.duration - (model.scrubbing ?? model.elapsed))))
+                HStack(spacing: 6) {
+                    menu("gauge.with.dots.needle.67percent", "Vitesse de lecture", width: 30) { speedPicker }
+                    if !model.subtitleTracks.isEmpty { menu("captions.bubble", "Sous-titres", width: 30) { subtitlePicker } }
+                    if model.audioTracks.count > 1 { menu("waveform", "Audio", width: 30) { audioPicker } }
+                    if model.online { menu("slider.horizontal.3", "Qualité", width: 30) { qualityPicker } }
+                }
+            }
+            .font(.system(size: 11, weight: .medium)).monospacedDigit()
+            .foregroundStyle(.white.opacity(0.6))
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .glassEffect(.regular, in: .capsule)
+            .padding(.horizontal, 9)
+            .padding(.bottom, 7)
+        }
+    }
 
-            HStack(spacing: 40) {
-                circle("gobackward.10", "Reculer de 10 secondes", size: 64) { model.controller?.skip(-10); model.scheduleHide() }
+    private func macButton(_ symbol: String, _ label: String, size: CGFloat = 15, action: @escaping () -> Void) -> some View {
+        Button { action(); model.scheduleHide() } label: {
+            Image(systemName: symbol).font(.system(size: size, weight: .semibold)).foregroundStyle(.white).frame(width: 26, height: 32).contentShape(.rect)
+        }
+        .buttonStyle(.plain).pointer()
+        .accessibilityLabel(label)
+    }
+
+    /// iPad (et Mac) : des marges propres, plus serrées en haut qu'en bas.
+    private static let pad = UIDevice.current.userInterfaceIdiom != .phone
+
+    /// Les marges du système. iPhone : la zone sûre, au moins 21 pt sur les côtés et 24 en haut et en bas.
+    /// iPad : 10 pt sur les côtés en haut, juste sous la barre d'état ; 20 pt en bas.
+    private func controls(_ insets: EdgeInsets) -> some View {
+        let top = Self.pad ? EdgeInsets(top: insets.top, leading: 10, bottom: 0, trailing: 10)
+            : EdgeInsets(top: max(insets.top, 24), leading: max(insets.leading, 21), bottom: 0, trailing: max(insets.trailing, 21))
+        let bottom = Self.pad ? EdgeInsets(top: 0, leading: 20, bottom: max(insets.bottom, 20), trailing: 20)
+            : EdgeInsets(top: 0, leading: max(insets.leading, 21), bottom: max(insets.bottom, 24), trailing: max(insets.trailing, 21))
+        return VStack(spacing: 0) {
+            topRow.padding(top)
+            Spacer()
+            bottomRows.padding(bottom)
+        }
+    }
+
+    /// Fermer seul ; PiP et AirPlay ensemble dans une pastille (AirPlay seul : un rond) ; le son à droite.
+    private var topRow: some View {
+        HStack(spacing: 12) {
+            circle("xmark", "Fermer", size: 44, font: .system(size: 19, weight: .medium)) { model.controller?.closePlayer() }
+            HStack(spacing: 0) {
+                if model.canPictureInPicture {
+                    Button { model.controller?.togglePictureInPicture() } label: {
+                        Image(systemName: "pip.enter").font(.system(size: 19, weight: .medium)).frame(width: 56, height: 44).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).pointer()
+                    .accessibilityLabel("Image dans l'image")
+                }
+                AirPlayButton()
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(width: model.canPictureInPicture ? 57 : 44, height: 44)
+            }
+            .glassEffect(.regular.interactive(), in: .capsule)
+            Spacer()
+                circle(model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", model.isMuted ? "Remettre le son" : "Couper le son",
+                       size: 44, font: .system(size: 17, weight: .medium)) { model.controller?.toggleMute() }
+        }
+    }
+
+    private var bottomRows: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Le titre posé sur la même ligne de bas que les réglages, comme le système.
+            HStack(alignment: .bottom, spacing: 16) {
+                VStack(alignment: .leading, spacing: 1) {
+                    if let subtitle = model.subtitle {
+                        Text(subtitle).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                    }
+                    Text(model.title).font(.system(size: Self.pad ? 22 : 21, weight: .bold)).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                // Sur iPad, la pastille des réglages dépasse de 10 pt la barre à droite.
+                menus.padding(.trailing, Self.pad ? -10 : 0)
+            }
+            scrubber
+        }
+    }
+
+    /// −10 s, lecture, +10 s au centre de l'écran : centres à 104 pt en portrait, 146 en paysage.
+    private var centerButtons: some View {
+        HStack(spacing: portrait ? 26 : 68) {
+                circle("gobackward.10", "Reculer de 10 secondes", size: 64, font: .system(size: 28, weight: .medium)) {
+                    model.controller?.skip(-10); model.scheduleHide()
+                }
                 Button { model.controller?.togglePlay(); model.scheduleHide() } label: {
                     Group {
                         if model.isBuffering {
                             ProgressView().controlSize(.large).tint(.white)
                         } else {
-                            Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 42, weight: .semibold))
+                            Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 40, weight: .semibold))
                         }
                     }
-                    .frame(width: 96, height: 96)
+                    .frame(width: 92, height: 92)
+                    .contentShape(.circle)
                 }
-                // Le bouton de verre du système, comme l'app TV : reflet, survol et appui natifs. Sans teinte :
-                // la teinte blanche des commandes en ferait un disque blanc.
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .tint(nil)
+                .buttonStyle(.plain).pointer()
+                .glassEffect(.regular.interactive(), in: .circle)
                 .foregroundStyle(.white)
                 .accessibilityLabel(model.isPlaying ? "Pause" : "Lecture")
-                circle("goforward.30", "Avancer de 30 secondes", size: 64) { model.controller?.skip(30); model.scheduleHide() }
-            }
-
-            Spacer()
-
-            // En bas, comme JellyTV : le titre et les menus sur une ligne, puis la barre entre l'écoulé et
-            // la durée, et l'heure de fin dessous.
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if let subtitle = model.subtitle {
-                            Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                        }
-                        Text(model.title).font(.system(size: 26, weight: .bold)).lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                    menus
+                circle("goforward.10", "Avancer de 10 secondes", size: 64, font: .system(size: 28, weight: .medium)) {
+                    model.controller?.skip(10); model.scheduleHide()
                 }
-                scrubber
-            }
         }
-        // Collées aux bords de la zone sûre, comme le natif : nos marges en plus les resserraient au centre.
-        // Sur Mac, la fenêtre n'a pas de zone sûre : de vraies marges, sinon tout touche ses bords.
-        .padding(.horizontal, Self.mac ? 20 : portrait ? 12 : 4)
-        .padding(.top, 14)
-        // En paysage le bas descend dans la zone sûre ; en portrait, les coins arrondis le rogneraient.
-        .padding(.bottom, Self.mac ? 16 : portrait ? 4 : -6)
     }
 
     #if DEBUG
-    /// `-debugAwake YES` : tout reste affiché, barre de volume comprise, pour les captures.
+    /// `-debugAwake YES` : tout reste affiché, pour les captures.
     private static let debugAwake = UserDefaults.standard.bool(forKey: "debugAwake")
     #else
     private static let debugAwake = false
     #endif
-
-    /// Une seule taille d'icône dans les pastilles, en haut comme en bas, comme l'app TV d'Apple.
-    static let icon = Font.system(size: 14, weight: .semibold)
-    static let iconBox: CGFloat = 34
 
     #if targetEnvironment(macCatalyst)
     private static let mac = true
@@ -269,59 +348,55 @@ struct PlayerControls: View {
     private static let mac = false
     #endif
 
-    /// Vitesse, plus la langue, les sous-titres et la qualité quand il y a le choix.
-    private var menuCount: Int {
-        1 + (model.audioTracks.count > 1 ? 1 : 0) + (model.subtitleTracks.isEmpty ? 0 : 1) + (model.online ? 1 : 0)
-    }
-
-    /// En paysage, un bouton par réglage dans une pastille. En portrait, la place manque : un seul
-    /// bouton rond, avec un sous-menu par réglage.
+    /// Comme le système : en portrait un seul rond « … » ; en paysage une pastille de verre avec une
+    /// icône par réglage (vitesse, sous-titres, audio, qualité).
     @ViewBuilder
     private var menus: some View {
         if portrait {
             Menu {
-                Menu("Vitesse", systemImage: "gauge.with.dots.needle.67percent") { speedPicker }
-                if model.audioTracks.count > 1 { Menu("Langue audio", systemImage: "waveform") { audioPicker } }
+                Menu("Vitesse de lecture", systemImage: "gauge.with.dots.needle.67percent") { speedPicker }
                 if !model.subtitleTracks.isEmpty { Menu("Sous-titres", systemImage: "captions.bubble") { subtitlePicker } }
+                if model.audioTracks.count > 1 { Menu("Audio", systemImage: "waveform") { audioPicker } }
                 if model.online { Menu("Qualité", systemImage: "slider.horizontal.3") { qualityPicker } }
             } label: {
-                Image(systemName: "gearshape").font(.body.weight(.semibold)).frame(width: 44, height: 44)
+                Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
             }
             .menuIndicator(.hidden)
             .glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityLabel("Réglages de lecture")
+            .accessibilityLabel("Autres commandes")
         } else {
-            // Comme JellyTV : une pastille, quatre icônes espacées, sans le cadre que le Mac met aux menus.
-            HStack(spacing: 2) {
-                menu("gauge.with.dots.needle.67percent", "Vitesse") { speedPicker }
-                if model.audioTracks.count > 1 { menu("waveform", "Piste audio") { audioPicker } }
+            // Comme le système : des icônes de 45 pt espacées de 10, la pastille au ras.
+            HStack(spacing: 10) {
+                menu("gauge.with.dots.needle.67percent", "Vitesse de lecture") { speedPicker }
                 if !model.subtitleTracks.isEmpty { menu("captions.bubble", "Sous-titres") { subtitlePicker } }
-                if model.online { menu("gearshape", "Qualité") { qualityPicker } }
+                if model.audioTracks.count > 1 { menu("waveform", "Audio") { audioPicker } }
+                if model.online { menu("slider.horizontal.3", "Qualité") { qualityPicker } }
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 1)
             .glassEffect(.regular.interactive(), in: .capsule)
             .onTapGesture { model.scheduleHide() }
         }
     }
 
-    private func menu<Content: View>(_ symbol: String, _ label: String, @ViewBuilder content: () -> Content) -> some View {
+    private func menu<Content: View>(_ symbol: String, _ label: String, width: CGFloat = 45, @ViewBuilder content: () -> Content) -> some View {
         Menu { content() } label: {
-            Image(systemName: symbol).font(Self.icon).frame(width: Self.iconBox, height: Self.iconBox).contentShape(.rect)
+            Image(systemName: symbol).font(.system(size: width < 45 ? 15 : 19, weight: .medium)).foregroundStyle(.white)
+                .frame(width: width, height: width < 45 ? 32 : 44).contentShape(.rect)
         }
         .menuStyle(.button)
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).pointer()
         .menuIndicator(.hidden)
         .accessibilityLabel(label)
     }
 
     private var speedPicker: some View {
-        Picker("Vitesse", selection: Binding(get: { model.rate }, set: { model.controller?.setRate($0) })) {
+        Picker("Vitesse de lecture", selection: Binding(get: { model.rate }, set: { model.controller?.setRate($0) })) {
             ForEach(PlayerModel.rates, id: \.self) { Text($0.formatted() + " ×").tag($0) }
         }
     }
 
     private var audioPicker: some View {
-        Picker("Piste audio", selection: Binding(get: { model.audioIndex ?? -1 }, set: { model.controller?.chooseAudio($0) })) {
+        Picker("Audio", selection: Binding(get: { model.audioIndex ?? -1 }, set: { model.controller?.chooseAudio($0) })) {
             ForEach(model.audioTracks, id: \.index) { Text($0.displayTitle ?? "Piste \($0.index)").tag($0.index) }
         }
     }
@@ -339,69 +414,75 @@ struct PlayerControls: View {
         }
     }
 
-    /// La barre de l'Apple TV : sur toute la largeur, l'écoulé dessous à gauche, le restant à droite
-    /// (et l'heure de fin, en plus discret).
+    /// La barre du système : dans une capsule de verre de 44 pt, l'écoulé à gauche, le restant à droite.
     private var scrubber: some View {
-        VStack(spacing: 6) {
+        HStack(spacing: 12) {
+            Text(Self.time(model.scrubbing ?? model.elapsed))
             Scrubber(model: model)
-            HStack {
-                Text(time(model.scrubbing ?? model.elapsed))
-                Spacer()
-                Text("Se termine à \(model.endTime.formatted(date: .omitted, time: .shortened))")
-                    .foregroundStyle(.white.opacity(0.55))
-                    .padding(.trailing, 8)
-                Text("-" + time(max(0, model.duration - (model.scrubbing ?? model.elapsed))))
-            }
-            .font(.callout.weight(.semibold)).monospacedDigit()
-            .foregroundStyle(.white.opacity(0.85))
+            Text("−" + Self.time(max(0, model.duration - (model.scrubbing ?? model.elapsed))))
         }
+        .font(.system(size: Self.pad ? 13 : 12, weight: .semibold)).monospacedDigit()
+        .foregroundStyle(.white.opacity(0.55))
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .glassEffect(.regular, in: .capsule)
     }
 
-    private func circle(_ symbol: String, _ label: String, size: CGFloat = 44, action: @escaping () -> Void) -> some View {
+    private func circle(_ symbol: String, _ label: String, size: CGFloat, font: Font, action: @escaping () -> Void) -> some View {
+        // Le verre posé sur un bouton nu : `.glass` ajouterait sa marge, le rond serait trop grand.
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: size > 44 ? 30 : 17, weight: .semibold))
-                .frame(width: size, height: size)
+            Image(systemName: symbol).font(font).frame(width: size, height: size).contentShape(.circle)
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .tint(nil)
+        .buttonStyle(.plain).pointer()
+        .glassEffect(.regular.interactive(), in: .circle)
         .foregroundStyle(.white)
         .accessibilityLabel(label)
     }
 
-    /// « 23:11 » ou « 1:02:45 ».
-    private func time(_ seconds: Double) -> String {
-        let total = Int(max(0, seconds.isFinite ? seconds : 0))
-        let (hours, minutes, rest) = (total / 3600, total / 60 % 60, total % 60)
-        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%02d:%02d", minutes, rest)
+    /// « 0:19 » ou « 1:02:45 », comme le système.
+    static func time(_ seconds: Double) -> String {
+        PlaybackProgress.time(seconds)
     }
 }
 
 /// La barre de progression : on la touche ou on la glisse n'importe où, elle grossit pendant le geste.
 struct Scrubber: View {
     @Bindable var model: PlayerModel
+    #if targetEnvironment(macCatalyst)
+    private static let mac = true
+    #else
+    private static let mac = false
+    #endif
     @State private var dragging = false
     @State private var width: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
             let position = model.scrubbing ?? model.elapsed
-            let progress = model.duration > 0 ? min(max(position / model.duration, 0), 1) : 0
+            let progress = PlaybackProgress.fraction(at: position, duration: model.duration)
             let active = dragging || model.hovering != nil
             let target = model.scrubbing ?? model.hovering
             // Comme la barre de l'Apple TV : fine au repos, plus épaisse sous la souris ; un trait blanc
             // marque l'endroit visé.
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.25))
-                Capsule().fill(.white.opacity(0.9)).frame(width: geometry.size.width * progress)
+                Capsule().fill(.white).frame(width: geometry.size.width * progress)
             }
-            .frame(height: active ? 10 : 6)
+            // 8 pt comme le système, un peu plus épaisse sous le doigt ou la souris ; sur Mac, 5 pt et un bouton rond.
+            .frame(height: Self.mac ? 5 : active ? 12 : 8)
             .frame(maxHeight: .infinity)
+            .overlay(alignment: .leading) {
+                if Self.mac {
+                    Circle().fill(.white).frame(width: 19, height: 19)
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .offset(x: geometry.size.width * progress - 9.5)
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .leading) {
                 if let target, model.duration > 0 {
                     Capsule().fill(.white).frame(width: 3, height: 20)
-                        .offset(x: geometry.size.width * min(max(target / model.duration, 0), 1) - 1.5)
+                        .offset(x: geometry.size.width * PlaybackProgress.fraction(at: target, duration: model.duration) - 1.5)
                         .allowsHitTesting(false)
                 }
             }
@@ -419,7 +500,7 @@ struct Scrubber: View {
                             .font(.caption.weight(.semibold)).monospacedDigit()
                     }
                     .shadow(color: .black.opacity(0.5), radius: 10, y: 4)
-                    .offset(x: min(max(geometry.size.width * min(target / model.duration, 1) - width / 2, 0), geometry.size.width - width),
+                    .offset(x: min(max(geometry.size.width * PlaybackProgress.fraction(at: target, duration: model.duration) - width / 2, 0), geometry.size.width - width),
                             y: -20)
                     .allowsHitTesting(false)
                 }
@@ -427,8 +508,9 @@ struct Scrubber: View {
             .contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { drag in
+                    guard let target = PlaybackProgress.position(x: drag.location.x, width: geometry.size.width,
+                                                                 duration: model.duration) else { return }
                     dragging = true
-                    let target = min(max(drag.location.x / geometry.size.width, 0), 1) * model.duration
                     model.scrubbing = target
                     model.controller?.preview(at: target)
                 }
@@ -444,8 +526,8 @@ struct Scrubber: View {
         .onContinuousHover { phase in
             switch phase {
             case .active(let point):
-                guard model.scrubbing == nil, width > 0, model.duration > 0 else { return }
-                let target = min(max(point.x / width, 0), 1) * model.duration
+                guard model.scrubbing == nil,
+                      let target = PlaybackProgress.position(x: point.x, width: width, duration: model.duration) else { return }
                 model.hovering = target
                 model.controller?.preview(at: target)
             case .ended:
@@ -497,24 +579,11 @@ struct AirPlayButton: View {
         // Taille et cadre donnés par l'appelant : la même icône que ses voisines.
         Image(systemName: "airplay.video")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay { RoutePicker().opacity(0.02) }
+            .overlay { RoutePicker(video: true).opacity(0.02) }
             .accessibilityElement()
             .accessibilityLabel("AirPlay")
             .accessibilityAddTraits(.isButton)
     }
-}
-
-/// Le bouton AirPlay du système.
-struct RoutePicker: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let picker = AVRoutePickerView()
-        picker.prioritizesVideoDevices = true
-        picker.tintColor = .white
-        picker.activeTintColor = UIColor(Color.brand)
-        return picker
-    }
-
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
 /// La vidéo en cours hors du lecteur plein écran (en PiP) : la mini-barre de la navigation la montre.
@@ -564,27 +633,18 @@ struct VideoMiniPlayer: View {
     private var now = NowPlaying.shared
 
     var body: some View {
-        HStack(spacing: 12) {
+        MiniPlayerBar(title: now.title ?? "", subtitle: now.subtitle, playing: now.isPlaying,
+                      toggle: { now.controller?.togglePlay() }) {
             Artwork(url: now.poster)
                 .frame(width: 30, height: 44)
                 .clipShape(.rect(cornerRadius: 6))
-            VStack(alignment: .leading, spacing: 0) {
-                Text(now.title ?? "").font(.subheadline.weight(.medium)).lineLimit(1)
-                if let subtitle = now.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            }
-            Spacer(minLength: 0)
-            Button { now.controller?.togglePlay() } label: {
-                Image(systemName: now.isPlaying ? "pause.fill" : "play.fill").frame(width: 36, height: 36)
-            }
-            .accessibilityLabel(now.isPlaying ? "Pause" : "Lecture")
+        } trailing: {
             Button { now.controller?.closeFromMiniPlayer() } label: {
                 Image(systemName: "xmark").frame(width: 36, height: 36)
             }
             .accessibilityLabel("Arrêter")
+            .pointer()
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 12)
-        .contentShape(.rect)
         .onTapGesture { now.controller?.restoreFromMiniPlayer() }
     }
 }

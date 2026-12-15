@@ -46,7 +46,7 @@ struct SidebarRoot: View {
         case "admin": AdminView(showsDone: false)
         case "requests": Browser { RequestsView().navigationTitle("Demandes") }
         case "downloads": Browser { DownloadsView() }
-        case "account": NavigationStack { SettingsView().pageBackground() }
+        case "account": NavigationStack { SettingsView() }
         default: Browser(path: $homePath) { HomeView() }
         }
     }
@@ -57,12 +57,10 @@ struct SidebarRoot: View {
 
     /// Les suivis, les demandes, les téléchargements et l'admin, puis le compte, comme le pied de Platine.
     private var footer: some View {
-        SidebarFooter([.init("Suivis", systemImage: "heart", id: "following"),
-                       .init("Demandes", systemImage: "tray.and.arrow.down", id: "requests"),
-                       .init("Téléchargements", systemImage: "arrow.down.circle", id: "downloads")]
-                          // Le bouclier de JellyTV : l'administration du serveur, pour un admin.
-                          + (isAdmin ? [.init("Admin", systemImage: "shield", id: "admin")] : []),
-                      account: session.userName.isEmpty ? "Réglages" : session.userName, accountID: "account",
+        SidebarFooter(following: "following", requests: "requests", downloads: "downloads",
+                      admin: isAdmin ? "admin" : nil,
+                      account: session.userName.isEmpty ? "Réglages" : ([session.userName] + session.companions.map(\.userName)).joined(separator: " + "),
+                      accountID: "account",
                       selected: page, select: { page = $0 }) {
             LogoImage(url: jellyfin.avatar(), maxPixels: 120) {
                 Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(Color.brand)
@@ -137,7 +135,7 @@ struct TVRoot: View {
                 if seerr != nil {
                     Tab("Demandes", systemImage: "tray.and.arrow.down", value: "requests") { Browser(path: path("requests")) { RequestsView().navigationTitle("Demandes") } }
                 }
-                Tab("Réglages", systemImage: "gearshape", value: "account") { NavigationStack { SettingsView().pageBackground() } }
+                Tab("Réglages", systemImage: "gearshape", value: "account") { NavigationStack { SettingsView() } }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
@@ -153,51 +151,51 @@ struct ProfilePicker: View {
     @Environment(Session.self) private var session
     @State private var together = false
     @State private var picked: [Account] = []
+    @FocusState private var focused: String?
 
     var body: some View {
-        VStack(spacing: 60) {
-            VStack(spacing: 12) {
-                Text(together ? "Qui regarde ensemble ?" : "Qui regarde ?").font(.display(46, relativeTo: .largeTitle))
-                if together {
-                    Text("Cochez les profils : la progression et le « vu » iront à chacun.").foregroundStyle(.secondary)
-                }
-            }
-            HStack(alignment: .top, spacing: 60) {
-                ForEach(session.accounts) { account in
-                    Button { together ? toggle(account) : solo(account) } label: {
-                        ProfileBubble(name: account.userName) { AccountFace(account: account) }
-                            .overlay(alignment: .topTrailing) {
-                                if together {
-                                    Group {
-                                        if picked.contains(account) {
-                                            Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
-                                                .foregroundStyle(Color.brandContent, Color.brand)
-                                        } else {
-                                            Image(systemName: "circle").foregroundStyle(.white.opacity(0.8))
-                                        }
-                                    }
-                                    .font(.system(size: 44))
-                                    .background(Circle().fill(Color.base100).padding(4))
-                                }
-                            }
+        Coulisse.ProfilePicker(together ? "Qui regarde ensemble ?" : "Qui regarde ?",
+                               instructions: together ? "Cochez les profils : la progression et le « vu » iront à chacun." : nil) {
+            ForEach(session.accounts) { account in
+                Button { together ? toggle(account) : solo(account) } label: {
+                    ProfileBubble(name: account.userName, caption: URL(string: account.server)?.host(),
+                                  current: together ? picked.contains(account) : account == session.current) {
+                        AccountFace(account: account)
                     }
-                    .buttonStyle(.bubble)
-                }
-                if session.accounts.count > 1, !together {
-                    // Un trait : « Ensemble » n'est pas un compte.
-                    Rectangle().fill(.white.opacity(0.2)).frame(width: 2, height: 180)
-                    Button { together = true; picked = session.current.map { [$0] } ?? [] } label: {
-                        // Pas un compte : plein de la couleur de l'app, deux silhouettes, une légende.
-                        ProfileBubble(name: "Ensemble", caption: "Plusieurs profils") {
-                            ZStack {
-                                Rectangle().fill(Color.brand.gradient)
-                                Image(systemName: "person.2.fill").font(.system(size: 64, weight: .medium)).foregroundStyle(Color.brandContent)
+                        .overlay(alignment: .topTrailing) {
+                            if together {
+                                Group {
+                                    if picked.contains(account) {
+                                        Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
+                                            .foregroundStyle(Color.brandContent, Color.brand)
+                                    } else {
+                                        Image(systemName: "circle").foregroundStyle(.white.opacity(0.8))
+                                    }
+                                }
+                                .font(.system(size: 44))
+                                .background(Circle().fill(Color.base100).padding(4))
                             }
                         }
-                    }
-                    .buttonStyle(.bubble)
                 }
+                .buttonStyle(.bubble)
+                .focused($focused, equals: account.id)
             }
+            if session.accounts.count > 1, !together {
+                // Un trait : « Ensemble » n'est pas un compte.
+                Rectangle().fill(.white.opacity(0.2)).frame(width: 2, height: 180)
+                Button { together = true; picked = session.current.map { [$0] } ?? [] } label: {
+                    // Pas un compte : plein de la couleur de l'app, deux silhouettes, une légende.
+                    ProfileBubble(name: "Ensemble", caption: "Plusieurs profils") {
+                        ZStack {
+                            Rectangle().fill(Color.brand.gradient)
+                            Image(systemName: "person.2.fill").font(.system(size: 64, weight: .medium)).foregroundStyle(Color.brandContent)
+                        }
+                    }
+                }
+                .buttonStyle(.bubble)
+            }
+        }
+        .actions {
             if together {
                 HStack(spacing: 30) {
                     Button("Annuler") { together = false; picked = [] }
@@ -206,8 +204,7 @@ struct ProfilePicker: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .pageBackground()
+        .onAppear { focused = session.current?.id }
     }
 
     private func toggle(_ account: Account) {
@@ -230,43 +227,3 @@ struct ProfilePicker: View {
     }
 }
 #endif
-
-/// Les suivis, comme ceux de Platine : les séries, les films et les épisodes mis en favori, en rayons.
-struct FollowingView: View {
-    @Environment(\.jellyfin) private var jellyfin
-    @State private var items: [Item]?
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Metrics.spacing * 2) {
-                if let items {
-                    ItemShelf(title: "Séries suivies", items: items.filter { $0.type == "Series" })
-                    ItemShelf(title: "Films", items: items.filter { $0.type == "Movie" })
-                    ItemShelf(title: "Épisodes", items: items.filter { $0.type == "Episode" }, style: .landscape, play: true)
-                } else {
-                    SkeletonShelf()
-                    SkeletonShelf()
-                }
-                // Dans le défilement : vide, il ne prendrait aucune place, et un `overlay` non plus.
-                if items?.isEmpty == true {
-                    EmptyState("Rien de suivi", systemImage: "heart",
-                                           description: Text("Suivez une série ou un film depuis sa fiche (« ••• », Suivre) pour le retrouver ici."))
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 120)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical)
-        }
-        .navigationTitle("Suivis")
-        .diskFirstTask { await load() }
-        .refreshable { await load() }
-        .reloadOnPlayback { await load() }
-    }
-
-    private func load() async {
-        if let found = try? await jellyfin.items(["filters": "IsFavorite", "includeItemTypes": "Series,Movie,Episode", "sortBy": "SortName"]) {
-            items = found
-        } else if !Jellyfin.fromDisk { items = items ?? [] }
-    }
-}

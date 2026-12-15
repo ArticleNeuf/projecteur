@@ -1,179 +1,5 @@
 import SwiftUI
 
-/// Les onglets, communs à toutes les plateformes : barre latérale sur iPad et Mac,
-/// barre latérale sur toute la hauteur sur Apple TV, comme JellyTV.
-struct RootView: View {
-    @State private var session = Session.shared
-    /// `-debugTab discover` : l'onglet de départ, pour les captures.
-    @State private var tab = UserDefaults.standard.string(forKey: "debugTab") ?? "home"
-    @State private var homePath = NavigationPath()
-    @State private var libraryPath = NavigationPath()
-    @State private var discoverPath = NavigationPath()
-
-    var body: some View {
-        Group {
-            if let jellyfin = session.jellyfin {
-                navigation
-                .id(session.current?.id)
-                .environment(\.jellyfin, jellyfin)
-                .environment(\.seerr, session.seerr)
-                .onOpenURL { open($0, with: jellyfin) }
-                #if !os(tvOS)
-                // Hors ligne, ou le serveur hors d'atteinte : droit aux téléchargements.
-                .task(id: session.current?.id) {
-                    guard await !jellyfin.isReachable() else { return }
-                    if Metrics.wide { tab = "downloads"; return }
-                    tab = "home"
-                    homePath = NavigationPath([DownloadsRoute()])
-                }
-                #endif
-                #if DEBUG
-                #if !os(tvOS)
-                .task { await DebugScroll.run() }
-                #if targetEnvironment(macCatalyst)
-                // `-windowSize 1440x900` : la fenêtre à la taille des captures du Mac App Store.
-                .task {
-                    let parts = UserDefaults.standard.string(forKey: "windowSize")?.split(separator: "x").compactMap { Double($0) } ?? []
-                    guard parts.count == 2 else { return }
-                    // Au premier plan, une fois la fenêtre ouverte : une fenêtre inactive grise ses boutons sur la capture.
-                    try? await Task.sleep(for: .seconds(4))
-                    let app = (NSClassFromString("NSApplication") as? NSObject.Type)?.value(forKey: "sharedApplication") as? NSObject
-                    app?.perform(NSSelectorFromString("activateIgnoringOtherApps:"), with: true)
-                    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-                        scene.sizeRestrictions?.minimumSize = CGSize(width: parts[0], height: parts[1])
-                        scene.sizeRestrictions?.maximumSize = CGSize(width: parts[0], height: parts[1])
-                    }
-                }
-                #endif
-                // `-debugLibrary Movie` (ou `Series`) : la page Films ou Séries de la bibliothèque.
-                .task {
-                    if let type = UserDefaults.standard.string(forKey: "debugLibrary") {
-                        if Metrics.wide { tab = type == "Movie" ? "movies" : "shows"; return }
-                        tab = "library"
-                        libraryPath = NavigationPath([LibraryRoute(type: type)])
-                    }
-                }
-                #endif
-                // `-debugOpenLatest Movie` (ou `Series`) : la fiche du dernier ajouté ;
-                // `-debugOpenTrending YES` : celle de la première tendance de Seerr.
-                .task {
-                    if let type = UserDefaults.standard.string(forKey: "debugOpenLatest"),
-                       let latest = try? await jellyfin.items(["includeItemTypes": type, "sortBy": "DateCreated",
-                                                               "sortOrder": "Descending", "limit": "1"]).first {
-                        tab = "home"
-                        homePath.append(latest)
-                    }
-                    // `-debugOpenItem <id>` : la fiche d'un élément donné.
-                    if let id = UserDefaults.standard.string(forKey: "debugOpenItem"), let item = try? await jellyfin.item(id) {
-                        tab = "home"
-                        homePath.append(item)
-                        // `-debugPlay YES` : et la lecture tout de suite.
-                        if UserDefaults.standard.bool(forKey: "debugPlay") {
-                            try? await Task.sleep(for: .seconds(2))
-                            PlayerController.play(item, with: jellyfin, fromStart: true)
-                        }
-                    }
-                    // `-debugOpenPerson YES` : le premier acteur du dernier film ajouté.
-                    if UserDefaults.standard.bool(forKey: "debugOpenPerson"),
-                       let latest = try? await jellyfin.items(["includeItemTypes": "Movie", "sortBy": "DateCreated",
-                                                               "sortOrder": "Descending", "limit": "1"]).first,
-                       let actor = try? await jellyfin.item(latest.id).people?.first(where: { $0.type == "Actor" }) {
-                        tab = "home"
-                        homePath.append(Item(id: actor.id, name: actor.name, type: "Person"))
-                    }
-                    // `-debugOpenTMDBPerson 6193` : une personne du catalogue, par son identifiant TMDB.
-                    let tmdbPerson = UserDefaults.standard.integer(forKey: "debugOpenTMDBPerson")
-                    if tmdbPerson > 0 {
-                        tab = "discover"
-                        discoverPath.append(PersonRoute(tmdb: tmdbPerson, name: ""))
-                    }
-                    // `-debugRequests YES` : mes demandes Seerr.
-                    if UserDefaults.standard.bool(forKey: "debugRequests") {
-                        tab = "discover"
-                        discoverPath.append(RequestsRoute())
-                    }
-                    if UserDefaults.standard.bool(forKey: "debugOpenTrending"),
-                       let first = try? await session.seerr?.discover("trending").media.first {
-                        tab = "discover"
-                        discoverPath.append(first)
-                    }
-                }
-                // `-openURL projecteur://…` : un lien au lancement, sans la confirmation du simulateur.
-                .task { if let link = UserDefaults.standard.string(forKey: "openURL").flatMap(URL.init(string:)) { open(link, with: jellyfin) } }
-                .task {
-                    if let password = UserDefaults.standard.string(forKey: "debugSeerrPassword") {
-                        if let current = session.current { try? await session.connectSeerr(current, password: password) }
-                    }
-                }
-                #if !os(tvOS)
-                .task {
-                    if let id = UserDefaults.standard.string(forKey: "debugDownload"), let item = try? await jellyfin.item(id) {
-                        await Downloads.shared.start(item, with: jellyfin)
-                    }
-                }
-                #endif
-                #endif
-            } else {
-                LoginView()
-            }
-        }
-        .environment(session)
-        #if !os(tvOS)
-        // Sur Apple TV, la teinte colorerait le texte des lignes, illisible sur le blanc du focus :
-        // la marque y est posée là où elle sert, pas partout.
-        .tint(.brand)
-        #endif
-        .preferredColorScheme(.dark)
-    }
-    /// Les onglets sur iPhone ; la barre latérale sur iPad, Mac et Apple TV.
-    @ViewBuilder private var navigation: some View {
-        #if !os(tvOS)
-        if Metrics.wide {
-            SidebarRoot(page: $tab, homePath: $homePath, discoverPath: $discoverPath)
-        } else {
-            tabs
-        }
-        #else
-        TVRoot(page: $tab, homePath: $homePath, discoverPath: $discoverPath)
-        #endif
-    }
-
-    #if !os(tvOS)
-    /// L'iPhone.
-    private var tabs: some View {
-        TabView(selection: $tab) {
-            Tab("Accueil", systemImage: "house", value: "home") { Browser(path: $homePath) { HomeView() } }
-            if session.seerr != nil {
-                Tab("Découvrir", systemImage: "sparkles", value: "discover") { Browser(path: $discoverPath) { DiscoverView() } }
-            }
-            // Les téléchargements sont dans la bibliothèque : cinq onglets au plus sur iPhone.
-            Tab("Bibliothèque", systemImage: "square.stack", value: "library") { Browser(path: $libraryPath) { LibraryHome() } }
-            Tab(value: "search", role: .search) { Browser { SearchView() } }
-        }
-        .tabViewStyle(.sidebarAdaptable)
-        // Une vidéo en PiP : la mini-barre dans la navigation, comme le mini-lecteur de Platine.
-        .modifier(MiniPlayerAccessory())
-    }
-    #endif
-}
-
-extension RootView {
-    /// `projecteur://item/<id>` ouvre la fiche, `projecteur://play/<id>` lance la lecture
-    /// (Top Shelf de l'Apple TV, raccourcis).
-    private func open(_ url: URL, with jellyfin: Jellyfin) {
-        guard url.scheme == "projecteur", let id = url.pathComponents.last, id != "/" else { return }
-        Task {
-            guard let item = try? await jellyfin.item(id) else { return }
-            if url.host() == "play" {
-                PlayerController.play(item, with: jellyfin)
-            } else {
-                tab = "home"
-                homePath.append(item)
-            }
-        }
-    }
-}
-
 struct LoginView: View {
     @Environment(Session.self) private var session
     @State private var username = ""
@@ -190,65 +16,19 @@ struct LoginView: View {
             // Sur iPad, Mac et Apple TV, le formulaire garde une largeur de téléphone.
             let side = min(geometry.size.width, 560) * 1.25
             ScrollView {
-                VStack(spacing: 22) {
-                    VStack(spacing: 6) {
-                        Text("Projecteur").font(.display(48, relativeTo: .largeTitle))
-                        Text("Ton projecteur pour Jellyfin").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .padding(.bottom, 10)
-
-                    VStack(spacing: 0) {
-                        // Ajouter un compte : le serveur est déjà dans Comptes › Serveurs, restent les identifiants.
-                        if session.current == nil {
-                            field("server.rack") {
-                                TextField("Serveur (http://192.168.1.10:8096)", text: $session.server)
-                                    .textContentType(.URL)
-                                    #if !os(tvOS)
-                                    .keyboardType(.URL)
-                                    #endif
-                            }
-                            separator
-                        }
-                        field("person.fill") {
-                            TextField("Utilisateur", text: $username).textContentType(.username)
-                        }
-                        separator
-                        field("lock.fill") {
-                            SecureField("Mot de passe", text: $password)
-                                .textContentType(.password)
-                                .onSubmit(signIn)
+                LoginForm("Projecteur", subtitle: "Ton projecteur pour Jellyfin", button: "Lancer la séance",
+                          busy: busy, showsProgress: code == nil, error: error, submit: signIn) {
+                    // En ajoutant un compte, les serveurs sont déjà définis dans les réglages.
+                    if session.current == nil {
+                        LoginField(.server) {
+                            TextField("Serveur (http://192.168.1.10:8096)", text: $session.server)
                         }
                     }
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    #if !os(tvOS)
-                    // Sur Apple TV, les champs ont déjà leur propre fond sous le focus.
-                    .glassEffect(.regular, in: .rect(cornerRadius: 22))
-                    #endif
-
-                    if let error {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.yellow)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    LoginField(.username) { TextField("Utilisateur", text: $username) }
+                    LoginField(.password) {
+                        SecureField("Mot de passe", text: $password).onSubmit(signIn)
                     }
-
-                    Button(action: signIn) {
-                        Group {
-                            if busy && code == nil {
-                                ProgressView().tint(Color.brandContent)
-                            } else {
-                                Text("Lancer la séance").font(.headline)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(Color.brand)
-                    .foregroundStyle(Color.brandContent)
-                    .controlSize(.large)
-                    .disabled(busy)
-
+                } footer: {
                     if let code {
                         VStack(spacing: 6) {
                             Text("Dans Jellyfin, ouvrez Réglages › Quick Connect et saisissez")
@@ -266,7 +46,6 @@ struct LoginView: View {
                         .disabled(busy)
                     }
                 }
-                .padding(.horizontal, 24)
                 .frame(maxWidth: 560)
                 // Le titre tombe dans le faisceau, comme le triangle de l'icône.
                 .padding(.top, side * 0.5)
@@ -288,22 +67,6 @@ struct LoginView: View {
         .onDisappear { quickConnect?.cancel() }
         // Ajouté depuis les réglages : la feuille se ferme une fois connecté.
         .onChange(of: session.current) { dismiss() }
-    }
-
-    private func field(_ symbol: String, @ViewBuilder content: () -> some View) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: symbol).foregroundStyle(Color.brand).frame(width: 22)
-            content()
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
-    }
-
-    @ViewBuilder
-    private var separator: some View {
-        #if !os(tvOS)
-        Rectangle().fill(.white.opacity(0.08)).frame(height: 0.5).padding(.leading, 54)
-        #endif
     }
 
     private func signIn() {
@@ -330,23 +93,18 @@ struct SettingsView: View {
     @State private var seerrFor: Account?
     @State private var password = ""
     @State private var error: String?
+    /// « Regarder ensemble » : cocher les profils qui regardent avec le compte en cours.
+    @State private var together = Session.shared.companions.isEmpty == false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Metrics.wide ? 50 : 28) {
-                ServersSection()
-                accounts
-            }
-            .padding(Metrics.margin)
-            .frame(maxWidth: 1100, alignment: .leading)
-            // Au centre de la page, en largeur comme en hauteur ; le fond, lui, sur tout l'écran.
-            .frame(maxWidth: .infinity)
-            .containerRelativeFrame(.vertical, alignment: .center)
+        SettingsPage {
+            #if os(tvOS)
+            ServersSection()
+            accounts
+            #else
+            cards
+            #endif
         }
-        #if !os(tvOS)
-        .navigationTitle("Réglages")
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
         .confirmationDialog(chosen?.userName ?? "", isPresented: Binding(get: { chosen != nil }, set: { if !$0 { chosen = nil } }),
                             titleVisibility: .visible, presenting: chosen) { account in
             if account != session.current { Button("Utiliser ce compte") { session.use(account) } }
@@ -386,33 +144,139 @@ struct SettingsView: View {
         #endif
     }
 
+    #if !os(tvOS)
+    // MARK: iPhone, iPad et Mac : des cartes, comme les Réglages du Mac
+
+    @ViewBuilder private var cards: some View {
+        SettingsCard("Qui regarde ?", footer: together
+                ? "Cochez les profils qui regardent avec \(session.current?.userName ?? "vous") : la progression et le « vu » iront à chacun, le temps de la séance."
+                : "Un profil, sa bibliothèque et ses demandes.") { profiles }
+        SettingsCard("Comptes") { accountRows }
+        SettingsCard("Serveurs", footer: "Les mêmes pour tous les comptes : un compte ajouté donne une seule fois son identifiant et son mot de passe, valables pour les deux.") {
+            servers
+        }
+    }
+
+    private func watching(_ account: Account) -> Bool { account == session.current || session.companions.contains(account) }
+
+    /// Les profils en médaillons : un clic change de profil ; ensemble, il coche ou décoche.
+    private var profiles: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ProfileStrip { side in
+                ForEach(session.accounts) { account in
+                    Button { pick(account) } label: {
+                        ProfileBubble(name: account.userName, current: watching(account), side: side) {
+                            AccountFace(account: account, side: side)
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            if together {
+                                Image(systemName: watching(account) ? "checkmark.circle.fill" : "circle")
+                                    .font(.title2)
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(watching(account) ? Color.brandContent : .white.opacity(0.8), Color.brand)
+                                    .background(Circle().fill(Color.base100).padding(2))
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain).pointer()
+                    .clickDisabled(together && account == session.current)
+                }
+            }
+            Divider().padding(.leading, 16)
+            // Toujours là, pour qu'on le trouve ; grisé tant qu'il n'y a qu'un compte avec qui regarder.
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Regarder ensemble", systemImage: "person.2.fill")
+                    if session.accounts.count < 2 {
+                        Text("Ajoutez le compte de la personne avec qui vous regardez.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                // Un interrupteur au bord droit, aussi sur Mac (Catalyst en ferait une case à cocher à gauche).
+                Toggle("Regarder ensemble", isOn: Binding(get: { together }, set: { on in
+                    together = on
+                    if !on { session.companions = [] }
+                }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+            .clickDisabled(session.accounts.count < 2)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+        }
+    }
+
+    private func pick(_ account: Account) {
+        if together {
+            guard account != session.current else { return }
+            if let index = session.companions.firstIndex(of: account) { session.companions.remove(at: index) } else { session.companions.append(account) }
+        } else if account != session.current {
+            session.use(account)
+        }
+    }
+
+    /// Une ligne par compte et son menu ; « Ajouter un compte » au bout.
+    private var accountRows: some View {
+        VStack(spacing: 0) {
+            ForEach(session.accounts) { account in
+                AccountRow(account.userName, subtitle: session.hasSeerr(account) ? "Jellyfin et Seerr" : "Jellyfin",
+                           current: account == session.current ? "Profil en cours" : nil, showsDivider: true) { side in
+                    AccountFace(account: account, side: side)
+                } actions: {
+                    if account != session.current { Button("Utiliser ce compte", systemImage: "person.crop.circle") { session.use(account) } }
+                    if !session.hasSeerr(account), session.hasSeerrServer {
+                        Button("Connecter Seerr", systemImage: "link") { password = ""; seerrFor = account }
+                    }
+                    Button("Se déconnecter", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        Task { await session.remove(account) }
+                    }
+                }
+            }
+            Button { adding = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus").font(.headline).foregroundStyle(Color.brand)
+                        .frame(width: 40, height: 40).background(Color.white.opacity(0.08), in: .circle)
+                    Text("Ajouter un compte")
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain).pointer()
+        }
+    }
+
+    private var servers: some View {
+        @Bindable var session = session
+        return VStack(spacing: 0) {
+            ServerField("Jellyfin", prompt: "http://192.168.1.10:8096", text: $session.server)
+            Divider().padding(.leading, 16)
+            ServerField("Seerr", prompt: "http://192.168.1.10:5055", text: $session.seerrServer)
+        }
+    }
+    #else
+
     /// Les comptes en médaillons, comme « Qui regarde ? » ; « Seerr » sous ceux qui y sont connectés.
     private var accounts: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle("Comptes")
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: Metrics.wide ? 60 : 28) {
-                    ForEach(session.accounts) { account in
-                        Button { chosen = account } label: {
-                            ProfileBubble(name: account.userName, caption: session.hasSeerr(account) ? "Seerr" : nil,
-                                          current: account == session.current) { AccountFace(account: account) }
-                        }
-                        .buttonStyle(.bubble)
+            FilterTitle("Comptes")
+            ProfileStrip { side in
+                ForEach(session.accounts) { account in
+                    Button { chosen = account } label: {
+                        ProfileBubble(name: account.userName, caption: session.hasSeerr(account) ? "Seerr" : nil,
+                                      current: account == session.current, side: side) { AccountFace(account: account, side: side) }
                     }
-                    Button { adding = true } label: { ProfileBubble(name: "Ajouter", symbol: "plus") }
-                        .buttonStyle(.bubble)
-                        .accessibilityLabel("Ajouter un compte")
+                    .buttonStyle(.bubble)
                 }
-                .padding(.vertical, 24)
-                .padding(.horizontal, Metrics.margin)
+                Button { adding = true } label: { ProfileBubble(name: "Ajouter", symbol: "plus", side: side) }
+                    .buttonStyle(.bubble)
+                    .accessibilityLabel("Ajouter un compte")
             }
-            .scrollClipDisabled()
-            .scrollIndicators(.never)
-            .padding(.horizontal, -Metrics.margin)
         }
     }
+    #endif
 }
 
+#if os(tvOS)
 /// Les adresses des serveurs, les mêmes pour tous les comptes : chacun nommé, dans sa ligne.
 struct ServersSection: View {
     @Environment(Session.self) private var session
@@ -420,30 +284,15 @@ struct ServersSection: View {
     var body: some View {
         @Bindable var session = session
         VStack(alignment: .leading, spacing: 14) {
-            SectionTitle("Serveurs")
-            row("Jellyfin", "http://192.168.1.10:8096", $session.server)
-            row("Jellyseerr / Overseerr", "http://192.168.1.10:5055", $session.seerrServer)
+            FilterTitle("Serveurs")
+            ServerField("Jellyfin", prompt: "http://192.168.1.10:8096", text: $session.server)
+            ServerField("Jellyseerr / Overseerr", prompt: "http://192.168.1.10:5055", text: $session.seerrServer)
             Text("Les mêmes pour tous les comptes : un compte ajouté donne une seule fois son identifiant et son mot de passe, valables pour les deux.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
-
-    private func row(_ title: String, _ prompt: String, _ text: Binding<String>) -> some View {
-        HStack(spacing: 24) {
-            Text(title).frame(width: Metrics.wide ? 340 : 150, alignment: .leading)
-            TextField(prompt, text: text)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textContentType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                #if !os(tvOS)
-                .keyboardType(.URL)
-                .padding(.vertical, 10).padding(.horizontal, 14)
-                .background(Color.base200, in: .rect(cornerRadius: 10))
-                #endif
-        }
-    }
 }
+#endif
 
 extension Account {
     /// La photo Jellyfin du compte.
@@ -492,10 +341,11 @@ struct ProjectorBeam: View {
 /// La photo d'un compte dans son médaillon de Coulisse, ou son initiale.
 struct AccountFace: View {
     let account: Account
+    var side: CGFloat = 180
 
     var body: some View {
         LogoImage(url: account.avatar, maxPixels: 300) {
-            Text(String(account.userName.prefix(1)).uppercased()).font(.system(size: Screen.isWide ? 65 : 30, weight: .semibold))
+            ProfileInitials(name: account.userName, side: side)
         }
         .scaledToFill()
     }

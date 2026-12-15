@@ -5,8 +5,8 @@
       "kind": "remoteSourceControl",
       "location": "https://github.com/cbrunie/coulisse",
       "state": {
-        "revision": "541aea5216e2d3e3d3925529248f6c9181ac5f14",
-        "version": "2.6.0"
+        "revision": "2254b95d50101daf97a8e8f7b51b3db5239db1dd",
+        "version": "2.7.0"
       }
     }
   ],

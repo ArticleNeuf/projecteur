@@ -6,26 +6,28 @@ import TVServices
 /// Un appui ouvre la fiche, Lecture lance directement (`projecteur://`).
 /// Le compte vient du groupe d'apps, le jeton du trousseau partagé (voir `Session`).
 final class ContentProvider: TVTopShelfContentProvider {
-    static let group = "group.fr.cbrunie.projecteur"
-
     override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
-        guard let current = UserDefaults(suiteName: Self.group)?.dictionary(forKey: "current") as? [String: String],
-              let server = current["server"].flatMap(URL.init(string:)), let user = current["userId"],
-              let account = current["account"], let token = Self.token(for: account)
+        let defaults = UserDefaults(suiteName: ShelfAccount.group)
+        guard let current = ShelfAccount(defaults?.dictionary(forKey: ShelfAccount.key)),
+              let server = URL(string: current.server), let token = Self.token(for: current.account)
         else { return nil }
+        let user = current.userId
         async let resume = Self.items(server, "UserItems/Resume", ["userId": user, "mediaTypes": "Video", "limit": "10"], token)
         async let next = Self.items(server, "Shows/NextUp", ["userId": user, "limit": "10", "enableResumable": "false"], token)
         let sections = [("Reprendre", await resume), ("À suivre", await next)].compactMap { title, items -> TVTopShelfItemCollection<TVTopShelfSectionedItem>? in
-            guard !items.isEmpty else { return nil }
-            let collection = TVTopShelfItemCollection(items: items.map { shelfItem($0, server) })
+            let entries = items.compactMap { shelfItem($0, server) }
+            guard !entries.isEmpty else { return nil }
+            let collection = TVTopShelfItemCollection(items: entries)
             collection.title = title
             return collection
         }
+        guard ShelfAccount(defaults?.dictionary(forKey: ShelfAccount.key))?.account == current.account else { return nil }
         return sections.isEmpty ? nil : TVTopShelfSectionedContent(sections: sections)
     }
 
-    private func shelfItem(_ item: [String: Any], _ server: URL) -> TVTopShelfSectionedItem {
-        let id = item["Id"] as? String ?? ""
+    private func shelfItem(_ item: [String: Any], _ server: URL) -> TVTopShelfSectionedItem? {
+        guard let id = item["Id"] as? String, let details = ShelfDestination(.item, id: id),
+              let play = ShelfDestination(.play, id: id) else { return nil }
         let shelf = TVTopShelfSectionedItem(identifier: id)
         let episode = item["Type"] as? String == "Episode"
         shelf.title = episode ? "\(item["SeriesName"] as? String ?? "") · \(item["Name"] as? String ?? "")" : item["Name"] as? String
@@ -39,10 +41,10 @@ final class ContentProvider: TVTopShelfContentProvider {
         shelf.setImageURL(image.url, for: [.screenScale1x, .screenScale2x])
         let data = item["UserData"] as? [String: Any]
         if let position = data?["PlaybackPositionTicks"] as? Double, let total = item["RunTimeTicks"] as? Double, total > 0, position > 0 {
-            shelf.playbackProgress = position / total
+            shelf.playbackProgress = min(position / total, 1)
         }
-        shelf.displayAction = URL(string: "projecteur://item/\(id)").map(TVTopShelfAction.init(url:))
-        shelf.playAction = URL(string: "projecteur://play/\(id)").map(TVTopShelfAction.init(url:))
+        shelf.displayAction = TVTopShelfAction(url: details.url)
+        shelf.playAction = TVTopShelfAction(url: play.url)
         return shelf
     }
 
@@ -61,7 +63,7 @@ final class ContentProvider: TVTopShelfContentProvider {
     private static func token(for account: String) -> String? {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword, kSecAttrService: "fr.cbrunie.projecteur",
-            kSecAttrAccount: account, kSecAttrAccessGroup: Self.group, kSecReturnData: true,
+            kSecAttrAccount: account, kSecAttrAccessGroup: ShelfAccount.group, kSecReturnData: true,
         ]
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }

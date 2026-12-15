@@ -31,19 +31,6 @@ enum Metrics {
     #endif
 }
 
-extension View {
-    /// Le soulèvement au focus de l'Apple TV ; un simple appui ailleurs.
-    @ViewBuilder func cardButton() -> some View {
-        #if os(tvOS)
-        // Pas `.card` : son plateau carré ressort derrière les photos rondes et les coins arrondis.
-        buttonStyle(FocusLiftStyle())
-        #else
-        // Au pointeur (iPad avec trackpad, Mac) : la vignette se soulève sous la souris.
-        buttonStyle(.plain).hoverEffect(.lift)
-        #endif
-    }
-}
-
 extension EnvironmentValues {
     /// Ouvre une fiche dans la pile de navigation de l'onglet courant.
     @Entry var openItem = OpenItem()
@@ -54,6 +41,9 @@ struct OpenItem {
     func callAsFunction(_ item: Item) { path?.wrappedValue.append(item) }
     func callAsFunction(_ media: SeerrMedia) { path?.wrappedValue.append(media) }
     func callAsFunction(_ person: PersonRoute) { path?.wrappedValue.append(person) }
+    func callAsFunction(_ genre: GenreRoute) { path?.wrappedValue.append(genre) }
+    func callAsFunction(_ studio: StudioRoute) { path?.wrappedValue.append(studio) }
+    func callAsFunction(_ cinema: CinemaRoute) { path?.wrappedValue.append(cinema) }
 }
 
 /// Une pile de navigation par onglet, qui sait ouvrir fiches Jellyfin et Seerr.
@@ -73,11 +63,15 @@ struct Browser<Root: View>: View {
                 .pageBackground()
                 .compactTitle()
                 .environment(\.openItem, open)
-                .navigationDestination(for: Item.self) { DetailView(item: $0).pageBackground().environment(\.openItem, open) }
-                .navigationDestination(for: SeerrMedia.self) { SeerrDetailView(media: $0).pageBackground().environment(\.openItem, open) }
+                .navigationDestination(for: Item.self) { DetailView(item: $0).pageBackground().floatingBack().environment(\.openItem, open) }
+                .navigationDestination(for: SeerrMedia.self) { SeerrDetailView(media: $0).pageBackground().floatingBack().environment(\.openItem, open) }
                 .navigationDestination(for: PersonRoute.self) {
-                    PersonView(person: nil, tmdb: $0.tmdb, name: $0.name).pageBackground().environment(\.openItem, open)
+                    PersonView(person: nil, tmdb: $0.tmdb, name: $0.name).pageBackground().floatingBack().environment(\.openItem, open)
                 }
+                .navigationDestination(for: CinemaRoute.self) { _ in CinemaView().pageBackground().floatingBack().environment(\.openItem, open) }
+                .navigationDestination(for: FollowingRoute.self) { _ in FollowingView().pageBackground().environment(\.openItem, open) }
+                .navigationDestination(for: StudioRoute.self) { StudioView(route: $0).pageBackground().floatingBack().environment(\.openItem, open) }
+                .navigationDestination(for: SeerrList.self) { SeerrGridView(list: $0).pageBackground().compactTitle(pushed: true).environment(\.openItem, open) }
                 .navigationDestination(for: RequestsRoute.self) { _ in
                     RequestsView().pageBackground().compactTitle(pushed: true).environment(\.openItem, open)
                 }
@@ -127,8 +121,9 @@ struct ItemCard: View {
     private var width: CGFloat { size ?? (style == .poster ? Metrics.poster : Metrics.landscape) }
 
     private var artwork: some View {
-        Artwork(url: style == .poster ? jellyfin.poster(item) : jellyfin.landscape(item))
-            .frame(width: width, height: style == .poster ? width * 1.5 : width * 9 / 16)
+        let height = style == .poster ? width * 1.5 : width * 9 / 16
+        return Artwork(url: style == .poster ? jellyfin.poster(item) : jellyfin.landscape(item), size: max(width, height))
+            .frame(width: width, height: height)
             .overlay(alignment: .bottom) { progress }
             .overlay(alignment: .topTrailing) { badge }
             .clipShape(.rect(cornerRadius: Metrics.corner))
@@ -138,9 +133,7 @@ struct ItemCard: View {
         VStack(alignment: .leading, spacing: Metrics.cardLift + 8) {
             if let focused {
                 artwork
-                    .scaleEffect(focused ? 1.08 : 1)
-                    .shadow(color: .black.opacity(focused ? 0.55 : 0), radius: focused ? 24 : 0, y: focused ? 16 : 0)
-                    .animation(.easeOut(duration: 0.18), value: focused)
+                    .focusLift(focused: focused)
             } else {
                 Button {
                     play ? PlayerController.play(item, with: jellyfin) : open(item)
@@ -201,10 +194,10 @@ struct ItemActions: View {
         Button("Fiche", systemImage: "info.circle") { open(item) }
         #if !os(tvOS)
         if !item.isFolder {
-            if Downloads.shared.entry(item.id) == nil {
-                Button("Télécharger", systemImage: "arrow.down.circle") { Task { await Downloads.shared.start(item, with: jellyfin) } }
+            if let entry = Downloads.shared.entry(item.id, on: jellyfin.server) {
+                Button("Supprimer le téléchargement", systemImage: "trash") { Downloads.shared.delete(entry.id) }
             } else {
-                Button("Supprimer le téléchargement", systemImage: "trash") { Downloads.shared.delete(item.id) }
+                Button("Télécharger", systemImage: "arrow.down.circle") { Task { await Downloads.shared.start(item, with: jellyfin) } }
             }
         }
         #endif
@@ -233,7 +226,7 @@ struct Shelf<Content: View>: View {
                 NavigationLink(value: more) {
                     RailTitle(title, subtitle: subtitle, size: Metrics.shelfTitle, chevron: true)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).pointer()
             } else {
                 RailTitle(title, subtitle: subtitle, size: Metrics.shelfTitle)
             }
@@ -263,14 +256,16 @@ struct ItemShelf: View {
 struct PosterGrid: View {
     let items: [Item]
     var size = Metrics.poster
+    var margin = Metrics.margin
 
-    static let columns = [GridItem(.adaptive(minimum: Metrics.poster), spacing: Metrics.spacing, alignment: .top)]
+    static func layout(size: CGFloat = Metrics.poster, margin: CGFloat = Metrics.margin) -> MediaGridLayout {
+        MediaGridLayout(minimum: size, spacing: Metrics.spacing, rowSpacing: Metrics.spacing * 1.5, margin: margin)
+    }
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: Metrics.spacing, alignment: .top)], spacing: Metrics.spacing * 1.5) {
+        MediaGrid(layout: Self.layout(size: size, margin: margin)) {
             ForEach(items) { ItemCard(item: $0, size: size) }
         }
-        .padding(.horizontal, Metrics.margin)
     }
 }
 
@@ -328,16 +323,15 @@ struct SkeletonShelf: View {
 /// Une grille d'affiches en attente.
 struct SkeletonGrid: View {
     var count = 18
+    var layout = PosterGrid.layout()
 
     var body: some View {
-        LazyVGrid(columns: PosterGrid.columns, spacing: Metrics.spacing * 1.5) {
+        MediaGrid(layout: layout) {
             ForEach(0 ..< count, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: Metrics.corner).fill(Color.base300).aspectRatio(2 / 3, contentMode: .fit)
+                MediaSkeleton(format: .poster, cornerRadius: Metrics.corner)
+                    .frame(width: layout.minimum)
             }
         }
-        .padding(.horizontal, Metrics.margin)
-        .skeletonPulse()
-        .accessibilityHidden(true)
     }
 }
 
@@ -357,44 +351,12 @@ struct SkeletonHero: View {
 }
 
 extension View {
-    /// Le battement lent des squelettes ; immobile avec « Réduire les animations ».
-    func skeletonPulse() -> some View { modifier(SkeletonPulse()) }
-
     /// Comme `.task`, lancé deux fois : d'abord avec les réponses gardées sur l'appareil, affichées
     /// aussitôt, puis avec le serveur. L'action ne doit rien effacer quand une réponse manque.
     func diskFirstTask(id: some Equatable = 0, _ action: @escaping () async -> Void) -> some View {
         task(id: id) {
-            await Jellyfin.$fromDisk.withValue(true) { await action() }
-            await action()
+            await CachedLoad.run { await action() }
         }
-    }
-}
-
-private struct SkeletonPulse: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dim = false
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(dim ? 0.5 : 1)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dim = true }
-            }
-    }
-}
-
-extension View {
-    /// Le grand titre à gauche, sur la même ligne que les boutons de la barre : pas une ligne de
-    /// boutons puis une ligne de titre. Une page qui choisit son propre mode (un en-tête) le garde.
-    /// `pushed` : une page ouverte depuis une autre. iOS ne pose pas de grand titre à côté du bouton
-    /// retour : son titre va au centre de la ligne des boutons.
-    @ViewBuilder func compactTitle(pushed: Bool = false) -> some View {
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        toolbarTitleDisplayMode(pushed ? .inline : .inlineLarge)
-        #else
-        self
-        #endif
     }
 }
 
@@ -470,20 +432,3 @@ extension View {
         #endif
     }
 }
-
-#if os(tvOS)
-/// Une page de l'Apple TV rangée comme la bibliothèque de l'app TV : les filtres en liste étroite à
-/// gauche, sous l'onglet, et le contenu sur le reste. Films, Séries, Demandes, les listes de
-/// Découvrir et les Comptes passent tous par elle : mêmes marges, même alignement.
-struct FilterPage<Filters: View, Content: View>: View {
-    @ViewBuilder var filters: Filters
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            List { filters }.filterList()
-            content
-        }
-    }
-}
-#endif
