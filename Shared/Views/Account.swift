@@ -12,58 +12,51 @@ struct LoginView: View {
 
     var body: some View {
         @Bindable var session = session
-        GeometryReader { geometry in
-            // Sur iPad, Mac et Apple TV, le formulaire garde une largeur de téléphone.
-            let side = min(geometry.size.width, 560) * 1.25
-            ScrollView {
-                LoginForm("Projecteur", subtitle: "Ton projecteur pour Jellyfin", button: "Lancer la séance",
-                          busy: busy, showsProgress: code == nil, error: error, submit: signIn) {
-                    // En ajoutant un compte, les serveurs sont déjà définis dans les réglages.
-                    if session.current == nil {
-                        LoginField(.server) {
-                            TextField("Serveur (http://192.168.1.10:8096)", text: $session.server)
-                        }
-                    }
-                    LoginField(.username) { TextField("Utilisateur", text: $username) }
-                    LoginField(.password) {
-                        SecureField("Mot de passe", text: $password).onSubmit(signIn)
-                    }
-                } footer: {
-                    if let code {
-                        VStack(spacing: 6) {
-                            Text("Dans Jellyfin, ouvrez Réglages › Quick Connect et saisissez")
-                                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            Text(code).font(.display(44, relativeTo: .largeTitle)).tracking(6).foregroundStyle(Color.brand)
-                            Button("Annuler") { quickConnect?.cancel() }.font(.footnote).foregroundStyle(.secondary)
-                        }
-                        .padding(.top, 6)
-                    } else {
-                        Button("Quick Connect", systemImage: "qrcode") {
-                            quickConnect = Task { await runAsync { try await session.quickConnect { code = $0 } }; code = nil }
-                        }
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .disabled(busy)
+        ScrollView {
+            LoginForm("Projecteur", brand: .projecteur, subtitle: "Ton projecteur pour Jellyfin", button: "Lancer la séance",
+                      busy: busy, showsProgress: code == nil, error: error, submit: signIn) {
+                // En ajoutant un compte, les serveurs sont déjà définis dans les réglages.
+                if session.current == nil {
+                    LoginField(.server) {
+                        TextField("Serveur (http://192.168.1.10:8096)", text: $session.server)
                     }
                 }
-                .frame(maxWidth: 560)
-                // Le titre tombe dans le faisceau, comme le triangle de l'icône.
-                .padding(.top, side * 0.5)
-                .padding(.bottom, 40)
-                .frame(maxWidth: .infinity)
+                LoginField(.username) { TextField("Utilisateur", text: $username) }
+                LoginField(.password) {
+                    SecureField("Mot de passe", text: $password).onSubmit(signIn)
+                }
+            } footer: {
+                if let code {
+                    VStack(spacing: 6) {
+                        Text("Dans Jellyfin, ouvrez Réglages › Quick Connect et saisissez")
+                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Text(code).font(.display(44, relativeTo: .largeTitle)).tracking(6).foregroundStyle(Color.brand)
+                        Button("Annuler") { quickConnect?.cancel() }.font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 6)
+                } else {
+                    Button("Quick Connect", systemImage: "qrcode") {
+                        quickConnect = Task { await runAsync { try await session.quickConnect { code = $0 } }; code = nil }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .disabled(busy)
+                }
             }
-            #if !os(tvOS)
-            .scrollDismissesKeyboard(.interactively)
+            #if os(tvOS)
+            .frame(maxWidth: 748)
+            #else
+            .frame(maxWidth: 560)
             #endif
-            .scrollBounceBehavior(.basedOnSize)
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity)
         }
-        .background {
-            ZStack(alignment: .topLeading) {
-                LinearGradient(colors: [.base300, .base100], startPoint: .topTrailing, endPoint: .bottomLeading)
-                ProjectorBeam().allowsHitTesting(false)
-            }
-            .ignoresSafeArea()
-        }
+        .defaultScrollAnchor(.center, for: .alignment)
+        #if !os(tvOS)
+        .scrollDismissesKeyboard(.interactively)
+        #endif
+        .scrollBounceBehavior(.basedOnSize)
+        .background { EchoBackdrop(login: true).ignoresSafeArea() }
         .onDisappear { quickConnect?.cancel() }
         // Ajouté depuis les réglages : la feuille se ferme une fois connecté.
         .onChange(of: session.current) { dismiss() }
@@ -101,8 +94,12 @@ struct SettingsView: View {
             #if os(tvOS)
             ServersSection()
             accounts
+            EchoWordmark(.projecteur, size: 32)
+                .frame(maxWidth: .infinity)
             #else
             cards
+            EchoWordmark(.projecteur, size: 20)
+                .frame(maxWidth: .infinity)
             #endif
         }
         .confirmationDialog(chosen?.userName ?? "", isPresented: Binding(get: { chosen != nil }, set: { if !$0 { chosen = nil } }),
@@ -173,7 +170,7 @@ struct SettingsView: View {
                                 Image(systemName: watching(account) ? "checkmark.circle.fill" : "circle")
                                     .font(.title2)
                                     .symbolRenderingMode(.palette)
-                                    .foregroundStyle(watching(account) ? Color.brandContent : .white.opacity(0.8), Color.brand)
+                                    .foregroundStyle(watching(account) ? Color.brandContent : .white.opacity(0.8), Color.echoButton)
                                     .background(Circle().fill(Color.base100).padding(2))
                             }
                         }
@@ -233,7 +230,7 @@ struct SettingsView: View {
             }
             Button { adding = true } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "plus").font(.headline).foregroundStyle(Color.brand)
+                    Image(systemName: "plus").font(.headline).foregroundStyle(Color.echoButton)
                         .frame(width: 40, height: 40).background(Color.white.opacity(0.08), in: .circle)
                     Text("Ajouter un compte")
                     Spacer(minLength: 0)
@@ -301,40 +298,6 @@ extension Account {
         var components = URLComponents(url: server.appending(path: "UserImage"), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "userId", value: userId)]
         return components?.url
-    }
-}
-
-
-/// Le faisceau de l'icône : un halo de lumière chaude qui part du coin haut gauche et traverse
-/// l'écran. Il vacille un peu, comme une lampe de projection ; immobile avec « Réduire les animations ».
-struct ProjectorBeam: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            // Deux sinus de périodes sans rapport : un vacillement qui ne se répète pas à l'œil.
-            let flicker = reduceMotion ? 1 : 0.9 + 0.05 * sin(time * 23) + 0.05 * sin(time * 7.3)
-            Canvas { context, size in
-                let reach = max(size.width, size.height * 0.7)
-                let lens = CGPoint(x: size.width * 0.02, y: size.height * 0.02)
-                var cone = Path()
-                cone.move(to: lens)
-                cone.addLine(to: CGPoint(x: lens.x + reach * 1.1, y: lens.y + reach * 0.35))
-                cone.addLine(to: CGPoint(x: lens.x + reach * 0.45, y: lens.y + reach * 1.05))
-                cone.closeSubpath()
-                context.fill(cone, with: .radialGradient(
-                    Gradient(colors: [Color.brand.opacity(0.75), Color.brand.opacity(0.3), Color.brand.opacity(0.06), .clear]),
-                    center: lens, startRadius: 0, endRadius: reach * 1.05))
-                // La lentille : un point blanc qui bave dans le chaud.
-                let glow = reach * 0.14
-                context.fill(Path(ellipseIn: CGRect(x: lens.x - glow, y: lens.y - glow, width: glow * 2, height: glow * 2)),
-                             with: .radialGradient(Gradient(colors: [.white.opacity(0.9), Color.brand.opacity(0.5), .clear]),
-                                                   center: lens, startRadius: 0, endRadius: glow))
-            }
-            .blur(radius: 10)
-            .opacity(flicker)
-        }
     }
 }
 

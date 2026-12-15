@@ -167,7 +167,7 @@ struct ProfilePicker: View {
                                 Group {
                                     if picked.contains(account) {
                                         Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
-                                            .foregroundStyle(Color.brandContent, Color.brand)
+                                            .foregroundStyle(Color.brandContent, Color.echoButton)
                                     } else {
                                         Image(systemName: "circle").foregroundStyle(.white.opacity(0.8))
                                     }
@@ -187,7 +187,7 @@ struct ProfilePicker: View {
                     // Pas un compte : plein de la couleur de l'app, deux silhouettes, une légende.
                     ProfileBubble(name: "Ensemble", caption: "Plusieurs profils") {
                         ZStack {
-                            Rectangle().fill(Color.brand.gradient)
+                            Rectangle().fill(Color.echoButton)
                             Image(systemName: "person.2.fill").font(.system(size: 64, weight: .medium)).foregroundStyle(Color.brandContent)
                         }
                     }

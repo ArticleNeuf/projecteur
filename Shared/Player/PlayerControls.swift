@@ -466,7 +466,7 @@ struct Scrubber: View {
             // marque l'endroit visé.
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.25))
-                Capsule().fill(.white).frame(width: geometry.size.width * progress)
+                Capsule().fill(Color.echoGradient).frame(width: geometry.size.width * progress)
             }
             // 8 pt comme le système, un peu plus épaisse sous le doigt ou la souris ; sur Mac, 5 pt et un bouton rond.
             .frame(height: Self.mac ? 5 : active ? 12 : 8)
@@ -482,6 +482,7 @@ struct Scrubber: View {
             .overlay(alignment: .leading) {
                 if let target, model.duration > 0 {
                     Capsule().fill(.white).frame(width: 3, height: 20)
+                        .shadow(color: .black.opacity(0.45), radius: 1)
                         .offset(x: geometry.size.width * PlaybackProgress.fraction(at: target, duration: model.duration) - 1.5)
                         .allowsHitTesting(false)
                 }

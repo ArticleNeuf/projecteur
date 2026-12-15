@@ -48,7 +48,7 @@ struct HomeView: View {
         .reloadOnPlayback { await load() }
         #if !os(tvOS)
         // Le titre n'apparaît dans la barre qu'une fois l'en-tête dépassé.
-        .titleAfterHeader("Accueil")
+        .titleAfterHeader("Accueil", brand: .projecteur)
         .floatingBack(false)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         // Comme Platine : le compte et les téléchargements derrière l'avatar ; sur Apple TV, Réglages est un onglet.
@@ -148,7 +148,7 @@ struct Hero: View {
                        certification: item.officialRating, overview: item.overview, inset: inset, open: { open(item) }) {
                 TitleLogo(item: item, height: Metrics.wide ? 120 : Metrics.landscape * 0.38, alignment: Metrics.wide ? .bottomLeading : .center)
             } actions: {
-                PlayButton(item: item, prominent: false)
+                PlayButton(item: item)
                 ItemMenuButton(item: item)
             }
         }
@@ -160,51 +160,40 @@ struct PlayButton: View {
     let item: Item
     var audio: Int?
     var subtitle: Int?
-    /// Beige sur l'accueil ; en verre sombre sur une fiche, comme ses voisins.
-    var prominent = true
     @Environment(\.jellyfin) private var jellyfin
     @State private var next: Item?
 
     private var target: Item? { item.type == "Series" || item.type == "Season" ? next : item }
 
     var body: some View {
-        if prominent {
-            button
-                .buttonStyle(.glassProminent).pointer(loading: item.isFolder && next == nil)
-                .tint(Color.brand)
-                // Le beige du faisceau ne se lit qu'avec un texte sombre.
-                .foregroundStyle(Color.brandContent)
-        } else {
-            button
-                .font(.headline)
-                .buttonStyle(.glass).pointer(loading: item.isFolder && next == nil)
-                .glassLabel()
-                .controlSize(.large)
-        }
+        button
+            .echoPrimaryButton()
+            .font(.headline)
+            .controlSize(.large)
+            .pointer(loading: item.isFolder && next == nil)
+            .task(id: item.id) { await findNext() }
+            .reloadOnPlayback { await findNext() }
     }
 
     private var button: some View {
         Button {
             if let target { PlayerController.play(target, with: jellyfin, audio: audio, subtitle: subtitle) }
         } label: {
-            if !prominent, let target, let progress = target.progress {
+            if let target, let progress = target.progress {
                 // « ▶ ━━━━── 41 min » : où l'on en est, et ce qui reste.
                 HStack(spacing: 10) {
                     Image(systemName: "play.fill")
-                    ProgressView(value: progress).tint(.white).frame(width: 70)
+                    ProgressView(value: progress).tint(Color.brandContent).frame(width: 70)
+                        .accessibilityValue(Text(progress, format: .percent))
                     Text((target.runtime - target.resumeSeconds).duration).monospacedDigit()
                 }
                 .padding(.horizontal, 14).frame(minHeight: 34)
-            } else if prominent {
-                Label(label, systemImage: "play.fill").frame(minWidth: 120)
             } else {
                 Label(label, systemImage: "play.fill").lineLimit(1)
                     .padding(.horizontal, 14).frame(minWidth: 130, minHeight: 34)
             }
         }
         .disabled(target == nil)
-        .task(id: item.id) { await findNext() }
-        .reloadOnPlayback { await findNext() }
     }
 
     private var label: String {

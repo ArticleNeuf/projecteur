@@ -1,5 +1,6 @@
 #if os(tvOS)
 import AVKit
+import SwiftUI
 import UIKit
 
 /// Les commandes du lecteur sur Apple TV, copie du lecteur du système (tvOS 27, mesuré dans le
@@ -97,9 +98,9 @@ final class TVPlayerOverlay: UIView {
         inlineSpinner.color = .white
         inlineSpinner.hidesWhenStopped = true
 
-        // La barre de verre (14 pt, 20 au défilement), le passé en blanc voilé.
+        // La partie écoulée est pêche, la tête de lecture reste blanche.
         track.clipsToBounds = true
-        fill.backgroundColor = UIColor(white: 1, alpha: 0.72)
+        fill.backgroundColor = UIColor(Color.brand).withAlphaComponent(0.9)
         fill.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
         marker.backgroundColor = .white
         needle.backgroundColor = .white

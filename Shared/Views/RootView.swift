@@ -20,7 +20,7 @@ struct RootView: View {
         #if !os(tvOS)
         // Sur Apple TV, la teinte colorerait le texte des lignes, illisible sur le blanc du focus :
         // la marque y est posée là où elle sert, pas partout.
-        .tint(.brand)
+        .tint(.echoButton)
         #endif
         .preferredColorScheme(.dark)
     }

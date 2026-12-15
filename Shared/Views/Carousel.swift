@@ -200,7 +200,7 @@ struct PageDots<ID: Hashable>: View {
                 if id == current {
                     Capsule().fill(.white.opacity(0.3)).frame(width: 52, height: 8)
                         .overlay(alignment: .leading) {
-                            Capsule().fill(.white).frame(width: max(8, 52 * progress), height: 8)
+                            Capsule().fill(Color.echoGradient).frame(width: max(8, 52 * progress), height: 8)
                         }
                 } else {
                     Circle().fill(.white.opacity(0.4)).frame(width: 8, height: 8)

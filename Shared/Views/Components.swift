@@ -171,7 +171,7 @@ struct ItemCard: View {
             Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
                 .foregroundStyle(Color.brandContent, Color.brand).padding(8)
         } else if let count = item.userData?.unplayedItemCount, count > 0 {
-            // Le texte sombre du beige, comme sur « Lire » : le blanc s'y perd.
+            // Le blanc se perd sur la pastille pêche.
             Text("\(count)").font(.caption.bold()).foregroundStyle(Color.brandContent)
                 .padding(.horizontal, 7).padding(.vertical, 3)
                 .background(Color.brand, in: .capsule).padding(8)
@@ -368,7 +368,9 @@ struct ProgressBar: View {
     var body: some View {
         Capsule().fill(.white.opacity(0.3))
             .overlay(alignment: .leading) {
-                GeometryReader { Capsule().fill(.white).frame(width: $0.size.width * min(max(value, 0), 1)) }
+                GeometryReader { proxy in
+                    Capsule().fill(Color.echoGradient).frame(width: proxy.size.width * min(max(value, 0), 1))
+                }
             }
             .frame(height: 5)
     }
@@ -426,7 +428,7 @@ extension View {
     /// se redessine sans fin (l'app gelait sur « Général », mesuré).
     @ViewBuilder func pushedListBackground() -> some View {
         #if os(tvOS)
-        background(LinearGradient(colors: [.base300, .base100], startPoint: .top, endPoint: .center).ignoresSafeArea())
+        background { EchoBackdrop().ignoresSafeArea() }
         #else
         pageBackground()
         #endif

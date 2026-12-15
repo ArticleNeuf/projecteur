@@ -295,7 +295,7 @@ struct Badge: View {
     }
 }
 
-/// Le bouton principal d'une fiche : du verre sombre, le texte blanc.
+/// L’action principale d’une fiche Seerr reprend la teinte de « Lire ».
 struct DetailButton: View {
     let title: String
     let symbol: String
@@ -306,8 +306,7 @@ struct DetailButton: View {
             Label(title, systemImage: symbol).font(.headline).lineLimit(1)
                 .padding(.horizontal, 14).frame(minWidth: 130, minHeight: 34)
         }
-        .buttonStyle(.glass).pointer()
-        .glassLabel()
+        .echoPrimaryButton().pointer()
         .controlSize(.large)
     }
 }

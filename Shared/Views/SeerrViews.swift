@@ -312,7 +312,10 @@ struct SeerrGridView: View {
         .overlay(alignment: .bottom) {
             if paused {
                 Button("Charger la suite") { Task { await more(retry: true) } }
-                    .buttonStyle(.borderedProminent).padding()
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.echoButton)
+                    .foregroundStyle(Color.brandContent)
+                    .padding()
             }
         }
         .collectionFailure(pageError, hasContent: !entries.isEmpty) { await more(retry: true) }
@@ -537,7 +540,7 @@ struct SeerrDetailView: View {
                            heightRatio: Self.seriesHero && shown.kind == "tv" ? 0.6 : 0.82) {
                     // Dans la bibliothèque : la même fiche qu'un titre de Jellyfin, seul le bouton change.
                     if available, let libraryItem {
-                        PlayButton(item: libraryItem, prominent: false)
+                        PlayButton(item: libraryItem)
                         #if !os(tvOS)
                         if libraryItem.type == "Series" || shown.collection != nil {
                             FollowItemButton(item: libraryItem, saga: shown.collection?.name)

@@ -89,7 +89,7 @@ struct DetailView: View {
                    openCredit: directors.first.map { director in { open(Item(id: director.id, name: director.name, type: "Person")) } },
                    creditPhoto: directors.first.flatMap { jellyfin.image($0.id, width: 300) },
                    heightRatio: isSeries && !Self.isTV ? 0.6 : 0.82) {
-            if !shown.isFolder || isSeries { PlayButton(item: shown, prominent: false) }
+            if !shown.isFolder || isSeries { PlayButton(item: shown) }
             #if !os(tvOS)
             if isSeries || saga != nil { FollowItemButton(item: shown, saga: saga?.name) }
             #endif
