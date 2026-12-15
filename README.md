@@ -2,7 +2,7 @@
 
 Client natif SwiftUI pour [Jellyfin](https://jellyfin.org) (10.9+, testé sur 12.4) et
 Seerr / Jellyseerr / Overseerr (testé sur Seerr 3.5). iPhone, iPad, Mac (Catalyst) et Apple TV.
-iOS/tvOS 26+, Swift 6, aucune dépendance.
+iOS/tvOS 26+, Swift 6, interface partagée avec [Coulisse](../coulisse/README.md).
 
 - `Shared/` : tout le code (API, lecteur, téléchargements, vues), compilé par les deux apps.
 - `iOS/` : Info.plist, icône et droits Mac de la target `Projecteur` (iPhone, iPad, Mac).
@@ -21,6 +21,17 @@ lui-même à l'enregistrement.
 L'Apple TV et son extension partagent le groupe `group.fr.cbrunie.projecteur` (compte courant
 et jeton) : il doit exister sur le compte développeur. Les téléchargements en arrière-plan
 demandent une app signée par une équipe.
+
+## Interface partagée
+
+Placer le dépôt [coulisse](https://github.com/cbrunie/coulisse) dans `../coulisse` avec une
+révision qui fournit `CollectionPage`. Xcode utilise le paquet local pour iOS, Mac Catalyst
+et tvOS. Le projet de cette app s’ouvre seul avec ce voisin. Pour travailler sur les deux apps,
+placer `projecteur`, `platine` et `coulisse` côte à côte et ouvrir
+`projecteur/Coulisse.xcworkspace`. Les changements du kit s’appliquent à la recompilation.
+
+Depuis `projecteur`, `python3 outils/verifier_coulisse.py --build` vérifie les usages partagés,
+exécute les tests de Coulisse sur Mac Catalyst et compile les six variantes des apps.
 
 ## Compiler
 
