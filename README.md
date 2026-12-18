@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/ArticleNeuf">ArticleNeuf</a> &nbsp;·&nbsp; <strong>Paragraph 02</strong>
+  <a href="https://github.com/ArticleNeuf">ArticleNeuf</a> &nbsp;·&nbsp; <strong>Alinéa 02</strong>
 </p>
 
 **Projecteur** brings your [Jellyfin](https://jellyfin.org/) library to iPhone, iPad, Mac and Apple TV. Watch an episode together on one screen and everyone’s profile remembers where you left off.
