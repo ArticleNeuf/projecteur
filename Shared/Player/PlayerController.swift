@@ -12,6 +12,8 @@ extension Notification.Name {
 /// Nos propres commandes sur une couche vidéo : `PlayerControls` (iPhone, iPad, Mac) et
 /// `TVPlayerOverlay` (Apple TV, à l'image du lecteur du système, plus l'aperçu au défilement).
 final class PlayerController: UIViewController {
+    private static let players = NSHashTable<PlayerController>.weakObjects()
+    let childPlayback: Bool
     private let jellyfin: Jellyfin
     private let companions: [Jellyfin]
     private var item: Item
@@ -52,9 +54,36 @@ final class PlayerController: UIViewController {
     let model = PlayerModel()
     #endif
 
+    /// Ferme aussi les lecteurs d'une autre fenêtre et le PiP avant de changer de profil.
+    static func stopForProfileChange() {
+        for controller in players.allObjects {
+            controller.closingFromMiniPlayer = true
+            controller.pictureInPicture?.stopPictureInPicture()
+            controller.close()
+            controller.presentingViewController?.dismiss(animated: false)
+        }
+    }
+
+    private static func current(_ client: Jellyfin, child: Bool) -> Bool {
+        let session = Session.shared
+        guard let active = session.jellyfin, session.current != nil else { return false }
+        return session.isChild == child && client.cache.isValid && active.cache === client.cache
+            && active.server == client.server && active.userId == client.userId && active.token == client.token
+    }
+
+    /// Uniquement depuis le catalogue de l'enfant. Aucune séance de groupe ou vidéo locale.
+    static func playForChild(_ item: Item, with jellyfin: Jellyfin) {
+        guard current(jellyfin, child: true), item.isChildVideo,
+              let top = UIApplication.topViewController, !(top is PlayerController) else { return }
+        let controller = PlayerController(jellyfin: jellyfin, companions: [], item: item, audio: nil, subtitle: nil)
+        top.present(controller, animated: true)
+        controller.start(item, at: PlaybackPosition.resume(item.resumeSeconds, duration: item.runtime))
+    }
+
     static func play(_ item: Item, with jellyfin: Jellyfin, fromStart: Bool = false, audio: Int? = nil, subtitle: Int? = nil) {
         // Un double appui, ou un lien reçu pendant la lecture, n'ouvre pas un second lecteur.
-        guard let top = UIApplication.topViewController, !(top is PlayerController) else { return }
+        guard current(jellyfin, child: false),
+              let top = UIApplication.topViewController, !(top is PlayerController) else { return }
         #if DEBUG
         // `-debugNativePlayer YES` (mode démo) : le lecteur du système, modèle du nôtre, pour comparer.
         if UserDefaults.standard.bool(forKey: "debugNativePlayer") {
@@ -83,7 +112,7 @@ final class PlayerController: UIViewController {
         let others = Session.shared.companionClients
         let group = Session.shared.companions
         func present(at seconds: Double) {
-            guard jellyfin.cache.isValid, group == Session.shared.companions else { return }
+            guard current(jellyfin, child: false), group == Session.shared.companions else { return }
             let controller = PlayerController(jellyfin: jellyfin, companions: others.map(\.jellyfin),
                                               item: item, audio: audio, subtitle: subtitle)
             top.present(controller, animated: true)
@@ -95,7 +124,7 @@ final class PlayerController: UIViewController {
             let positions = await orderedMap(viewers) { viewer in
                 (viewer.0, try? await viewer.1.resumeSeconds(item.id))
             }
-            guard !Task.isCancelled, jellyfin.cache.isValid, group == Session.shared.companions,
+            guard !Task.isCancelled, current(jellyfin, child: false), group == Session.shared.companions,
                   UIApplication.topViewController === top else { return }
             let choices = ResumeOption.choices(positions, duration: item.runtime)
             guard choices.count > 1 else { return present(at: choices.first?.seconds ?? item.resumeSeconds) }
@@ -121,6 +150,7 @@ final class PlayerController: UIViewController {
     }
 
     private init(jellyfin: Jellyfin, companions: [Jellyfin], item: Item, audio: Int?, subtitle: Int?) {
+        childPlayback = Session.shared.isChild
         self.jellyfin = jellyfin
         self.companions = companions
         self.item = item
@@ -135,6 +165,7 @@ final class PlayerController: UIViewController {
         player.isMuted = UserDefaults.standard.bool(forKey: "debugMute")
         #endif
         self.player = player
+        Self.players.add(self)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -149,7 +180,7 @@ final class PlayerController: UIViewController {
         playerView.frame = view.bounds
         playerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(playerView)
-        if AVPictureInPictureController.isPictureInPictureSupported() {
+        if !childPlayback, AVPictureInPictureController.isPictureInPictureSupported() {
             let pip = AVPictureInPictureController(playerLayer: playerView.playerLayer)
             pip?.delegate = self
             pictureInPicture = pip
@@ -210,7 +241,7 @@ final class PlayerController: UIViewController {
         systemVolume.alpha = 0.01
         view.addSubview(systemVolume)
 
-        if AVPictureInPictureController.isPictureInPictureSupported() {
+        if !childPlayback, AVPictureInPictureController.isPictureInPictureSupported() {
             let pip = AVPictureInPictureController(playerLayer: playerView.playerLayer)
             pip?.canStartPictureInPictureAutomaticallyFromInline = true
             pip?.delegate = self
@@ -251,13 +282,15 @@ final class PlayerController: UIViewController {
     #endif
 
     func start(_ item: Item, at seconds: Double) {
+        guard Self.current(jellyfin, child: childPlayback),
+              !childPlayback || (item.id == self.item.id && item.isChildVideo) else { return }
         stop()
         let opening = lifetime.begin()
         loading = Task { await load(item, at: seconds, opening: opening) }
     }
 
     private func active(_ opening: UUID) -> Bool {
-        lifetime.accepts(opening) && !Task.isCancelled && jellyfin.cache.isValid
+        lifetime.accepts(opening) && !Task.isCancelled && Self.current(jellyfin, child: childPlayback)
     }
 
     // MARK: Chargement
@@ -273,6 +306,15 @@ final class PlayerController: UIViewController {
         NowPlaying.shared.show(next, poster: jellyfin.poster(next), controller: self)
         #endif
         do {
+            if childPlayback {
+                // Revalider les droits sur le serveur, y compris si la fiche est restée à l'écran.
+                let verified: Item = try await jellyfin.get("Items/\(next.id)", [
+                    "userId": jellyfin.userId, "fields": "PlayAccess,MediaSources,MediaStreams"
+                ])
+                guard active(opening) else { return }
+                guard verified.id == next.id, verified.isChildVideo else { throw Jellyfin.Failure.status(403) }
+                item = verified
+            }
             let source: MediaSource, playSession: String?, playerItem: AVPlayerItem
             if let (saved, file) = download(item.id) {
                 // Hors ligne : le fichier enregistré, avec les pistes connues au téléchargement.
@@ -334,7 +376,7 @@ final class PlayerController: UIViewController {
             playerView.isHidden = false
             player.play()
             #if os(tvOS)
-            loadSequence(opening: opening)
+            if !childPlayback { loadSequence(opening: opening) }
             // Une attente peut commencer et finir sans aucun tick de l'horloge vidéo.
             playbackStatus = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
                 Task { @MainActor in
@@ -468,7 +510,7 @@ final class PlayerController: UIViewController {
         #if os(tvOS)
         nil
         #else
-        Downloads.shared.local(id, on: jellyfin.server)
+        childPlayback ? nil : Downloads.shared.local(id, on: jellyfin.server)
         #endif
     }
 
@@ -521,7 +563,7 @@ final class PlayerController: UIViewController {
 
     private func tick(_ seconds: Double) {
         let inIntro = intro?.contains(seconds) == true
-        let inCredits = inCredits(seconds)
+        let inCredits = !childPlayback && self.inCredits(seconds)
         #if os(tvOS)
         let duration = player?.currentItem?.duration.seconds ?? 0
         overlay.update(elapsed: seconds, duration: duration.isFinite && duration > 0 ? duration : item.runtime)
@@ -600,7 +642,7 @@ final class PlayerController: UIViewController {
 
     /// La distribution n'est demandée qu'à la première ouverture des infos de ce titre.
     func loadCredits() {
-        guard creditsTask == nil, let opening = lifetime.current, active(opening) else { return }
+        guard !childPlayback, creditsTask == nil, let opening = lifetime.current, active(opening) else { return }
         let seerr = Session.shared.seerr
         creditsTask = Task { [weak self, item, jellyfin] in
             let credits = await PlaybackCredits.load(for: item, jellyfin: jellyfin, seerr: seerr)
@@ -610,7 +652,7 @@ final class PlayerController: UIViewController {
     }
 
     func selectTitle(_ selected: Item) {
-        guard session != nil, let opening = lifetime.current, active(opening),
+        guard !childPlayback, session != nil, let opening = lifetime.current, active(opening),
               let sequence, sequence.items[sequence.currentIndex].id == item.id,
               sequence.items.contains(where: { $0.id == selected.id }) else { return }
         if selected.id == item.id {
@@ -627,7 +669,7 @@ final class PlayerController: UIViewController {
     /// Fin d'un épisode (ou « Épisode suivant ») : le suivant démarre dans le même lecteur.
     func finished() {
         guard let opening = lifetime.current, session != nil, nextEpisode == nil else { return }
-        guard item.type == "Episode", let series = item.seriesId else { return end() }
+        guard !childPlayback, item.type == "Episode", let series = item.seriesId else { return end() }
         #if os(tvOS)
         if let sequence {
             guard let next = sequence.next else { return end() }
@@ -744,6 +786,7 @@ final class PlayerController: UIViewController {
 
     private func close() {
         stop()
+        Self.players.remove(self)
         #if !os(tvOS)
         NowPlaying.shared.clear(self)
         #endif
@@ -882,7 +925,8 @@ extension PlayerController: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-        guard !closingFromMiniPlayer, presentingViewController == nil, let top = UIApplication.topViewController else {
+        guard !closingFromMiniPlayer, Self.current(jellyfin, child: false),
+              presentingViewController == nil, let top = UIApplication.topViewController else {
             return completionHandler(true)
         }
         // Le lecteur revient : il ne faut pas le fermer à l'arrêt du PiP.

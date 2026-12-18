@@ -90,10 +90,6 @@ struct TVRoot: View {
     @Environment(\.seerr) private var seerr
     @Environment(Session.self) private var session
     @Environment(\.navigationAvatar) private var avatar
-    /// Une fois par lancement : `RootView` recrée cette vue en changeant de compte.
-    @State private var choosing = !TVRoot.chosen && UserDefaults.standard.string(forKey: "debugTab") == nil
-
-    static var chosen = false
     /// La pile de chaque onglet, gardée ici : choisir de nouveau l'onglet en cours la vide et le
     /// ramène à sa première page, comme l'app TV.
     @State private var paths: [String: NavigationPath] = [:]
@@ -124,10 +120,12 @@ struct TVRoot: View {
     var body: some View {
         TabView(selection: selection) {
             // En tête, comme JellyTV : qui regarde. Les réglages du compte sont au pied, derrière l'engrenage.
-            Tab(value: "profiles") {
-                ViewingProfiles { page = "home" }
-            } label: {
-                avatar.tabLabel(header, together: !session.companions.isEmpty)
+            if session.accounts.count > 1 {
+                Tab(value: "profiles") {
+                    ViewingProfiles { page = "home" }
+                } label: {
+                    avatar.tabLabel(header, together: !session.companions.isEmpty)
+                }
             }
             Tab(value: "search", role: .search) { Browser(path: path("search")) { SearchView() } }
             Tab("Accueil", systemImage: "house", value: "home") { Browser(path: $homePath) { HomeView() } }
@@ -151,8 +149,6 @@ struct TVRoot: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
-        // Au lancement, comme JellyTV et l'app TV : qui regarde ?
-        .fullScreenCover(isPresented: $choosing) { ViewingProfiles { choosing = false } }
     }
 }
 #endif

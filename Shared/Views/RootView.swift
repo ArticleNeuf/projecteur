@@ -11,16 +11,32 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if let jellyfin = session.jellyfin {
-                AccountNavigation(jellyfin: jellyfin, revision: session.revision)
-                    .id(session.revision)
+            if session.choosing {
+                ProfileStart(.watch, access: session.access, accounts: session.accounts, preferred: session.startID,
+                             select: { account, gate in session.select(account, gate: gate) },
+                             login: session.showLogin) { account, side in
+                    AccountFace(account: account, side: side)
+                }
+            } else if let account = session.current, let jellyfin = session.jellyfin {
+                if session.isChild {
+                    ChildSpace(access: session.access, id: account.id, name: account.userName,
+                               multiple: session.accounts.count > 1, switchProfile: session.lock,
+                               changed: session.accessChanged) { switchProfile, manage in
+                        ChildLibrary(switchProfile: switchProfile, manage: manage)
+                    }
                     .environment(\.jellyfin, jellyfin)
-                    .environment(\.seerr, session.seerr)
+                } else {
+                    AccountNavigation(jellyfin: jellyfin, revision: session.revision)
+                        .environment(\.jellyfin, jellyfin)
+                        .environment(\.seerr, session.seerr)
+                }
             } else {
                 LoginView()
             }
         }
+        .id(session.revision)
         .environment(session)
+        .onChange(of: session.current.map { session.access.hasPIN($0.id) }) { session.updateShelf() }
         #if !os(tvOS)
         // Sur Apple TV, la teinte colorerait le texte des lignes, illisible sur le blanc du focus :
         // la marque y est posée là où elle sert, pas partout.

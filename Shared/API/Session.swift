@@ -12,6 +12,80 @@ final class Session {
     static let group = ShelfAccount.group
     static let groupDefaults = UserDefaults(suiteName: group)
 
+    let access = ProfileAccess()
+    private(set) var choosing = false
+    private(set) var startID: String?
+    var isChild: Bool { current.map { access.isChild($0.id) } ?? false }
+
+    func select(_ account: Account, companions others: [Account] = [], gate: ProfileGate, done: (() -> Void)? = nil) {
+        let start = revision
+        gate.select(account, companions: others, among: accounts, current: current, active: companions, access: access) { [weak self] group in
+            guard let self, revision == start, accounts.contains(account) else { return }
+            if current != account { open(account) }
+            guard current == account else { showLogin(); return }
+            setCompanions(group)
+            done?()
+        }
+    }
+
+    /// Une préférence accélère la sélection, elle n’accorde aucun droit.
+    private func start() {
+        let connected = accounts.filter { token(for: $0) != nil }
+        guard !connected.isEmpty else { return }
+        let preferred = access.preferred(among: accounts.map(\.id))
+        let id = connected.count == 1 ? connected.first?.id : preferred
+        if let account = connected.first(where: { $0.id == id }) {
+            use(account)
+        } else {
+            choosing = true
+        }
+    }
+
+    private func use(_ account: Account) {
+        if access.needsPIN(account.id) {
+            lock()
+            startID = account.id
+        } else {
+            open(account)
+        }
+    }
+
+    func lock() {
+        showLogin()
+        choosing = !accounts.isEmpty
+        if let only = accounts.first, accounts.count == 1, access.needsPIN(only.id) {
+            startID = only.id
+        }
+    }
+
+    func accessChanged() {
+        guard let current else { return }
+        open(current)
+    }
+
+    func showLogin() {
+        choosing = false
+        startID = nil
+        if current != nil {
+            PlayerController.stopForProfileChange()
+            current = nil
+            jellyfin = nil
+            seerr = nil
+            changeCache(ProfileCache())
+            UserDefaults.standard.removeObject(forKey: "currentAccount")
+        }
+        updateShelf()
+    }
+
+    func updateShelf() {
+        guard let current, !isChild, !access.needsPIN(current.id) else {
+            Self.groupDefaults?.removeObject(forKey: ShelfAccount.key)
+            return
+        }
+        let shelf = ShelfAccount(server: current.server, userId: current.userId, account: current.id)
+        Self.groupDefaults?.set(shelf.dictionary, forKey: ShelfAccount.key)
+    }
+
     private(set) var accounts: [Account] = []
     private(set) var revision = UUID()
     private(set) var cache = ProfileCache()
@@ -36,7 +110,7 @@ final class Session {
     private(set) var companionClients: [(account: Account, jellyfin: Jellyfin)] = []
     var companions: [Account] { companionClients.map(\.account) }
 
-    func setCompanions(_ selection: [Account]) {
+    private func setCompanions(_ selection: [Account]) {
         guard let current, let server = jellyfin?.server else { return }
         let next = Account.deduplicated(selection).filter {
             $0.server == current.server && $0 != current && accounts.contains($0)
@@ -86,20 +160,21 @@ final class Session {
             let account = Account(server: server, userId: user, userName: UserDefaults.standard.string(forKey: "userName") ?? "")
             if !accounts.contains(account) { accounts.append(account) }
             debugTokens[account.id] = token
-            use(account)
             // `-debugCompanion Léa` : « Ensemble » avec un second compte de démo (userId demo2).
-            if jellyfin.map({ Demo.isDemo($0.server) }) == true, let name = UserDefaults.standard.string(forKey: "debugCompanion") {
+            if server == Demo.server.absoluteString, let name = UserDefaults.standard.string(forKey: "debugCompanion") {
                 let guest = Account(server: server, userId: "demo2", userName: name)
                 if !accounts.contains(guest) { accounts.append(guest) }
                 debugTokens[guest.id] = "demo2"
-                setCompanions([guest])
+                if !access.needsPIN(account.id), !access.isChild(account.id),
+                   !access.needsPIN(guest.id), !access.isChild(guest.id), access.defaultID == nil {
+                    open(account)
+                    setCompanions([guest])
+                }
             }
         }
         #endif
-        if current == nil, let id = UserDefaults.standard.string(forKey: "currentAccount"),
-           let account = accounts.first(where: { $0.id == id }) {
-            use(account)
-        }
+        if current == nil { start() }
+        updateShelf()
     }
 
     #if DEBUG
@@ -113,13 +188,16 @@ final class Session {
         return Keychain.token(for: account.id)
     }
 
-    func use(_ account: Account) {
+    private func open(_ account: Account) {
         guard let url = URL(string: account.server), let token = token(for: account) else { return }
+        if current != nil { PlayerController.stopForProfileChange() }
+        choosing = false
+        startID = nil
         changeCache(ProfileCache(server: url, account: account.id))
         current = account
         jellyfin = Jellyfin(server: url, token: token, userId: account.userId, cache: cache)
         UserDefaults.standard.set(account.id, forKey: "currentAccount")
-        Self.groupDefaults?.set(ShelfAccount(server: account.server, userId: account.userId, account: account.id).dictionary, forKey: ShelfAccount.key)
+        updateShelf()
         restoreSeerr()
     }
 
@@ -138,7 +216,7 @@ final class Session {
         let auth = try await Jellyfin(server: url).authenticate(username: username, password: password)
         guard start == revision, !Task.isCancelled else { throw CancellationError() }
         add(url, auth)
-        guard !Demo.isDemo(url) else { return }
+        guard current != nil, !isChild, !Demo.isDemo(url) else { return }
         let active = revision
         await seerrFromServer()
         guard active == revision, !Task.isCancelled else { return }
@@ -168,7 +246,7 @@ final class Session {
     /// adresse déjà réglée est gardée, et on peut toujours la changer dans Réglages › Serveurs.
     private func seerrFromServer() async {
         let initial = revision
-        guard seerrURL == nil, let found = await jellyfin?.seerrFromServer(),
+        guard !isChild, seerrURL == nil, let found = await jellyfin?.seerrFromServer(),
               revision == initial, seerrURL == nil, !Task.isCancelled else { return }
         seerrServer = found
     }
@@ -192,10 +270,14 @@ final class Session {
         forget(current)
     }
 
-    /// Depuis les réglages, passer au profil suivant s’il en reste un.
-    func remove(_ account: Account) {
-        forget(account)
-        if current == nil, let next = accounts.first { use(next) }
+    func remove(_ account: Account, gate: ProfileGate) {
+        let start = revision
+        gate.authorize(access, profiles: [(account.id, account.profileName)], parent: access.isChild(account.id)) { [weak self] in
+            guard let self, revision == start, accounts.contains(account) else { return }
+            access.forget(account.id)
+            forget(account)
+            if current == nil { self.start() } else { updateShelf() }
+        }
     }
 
     private func forget(_ account: Account) {
@@ -206,12 +288,7 @@ final class Session {
                 let old = Jellyfin(server: jellyfin.server, token: jellyfin.token, userId: jellyfin.userId)
                 Task { _ = try? await old.data("POST", "Sessions/Logout") }
             }
-            current = nil
-            jellyfin = nil
-            seerr = nil
-            changeCache(ProfileCache())
-            UserDefaults.standard.removeObject(forKey: "currentAccount")
-            Self.groupDefaults?.removeObject(forKey: ShelfAccount.key)
+            showLogin()
         }
         if companions.contains(account) { setCompanions(companions.filter { $0 != account }) }
         #if DEBUG
@@ -272,7 +349,7 @@ final class Session {
     }
 
     private func restoreSeerr() {
-        guard let url = seerrURL, let current, let server = URL(string: current.server),
+        guard !isChild, let url = seerrURL, let current, let server = URL(string: current.server),
               let cookie = savedSeerr(current, at: url) else { return seerr = nil }
         // Même répertoire que Jellyfin, invalidation indépendante si l'adresse Seerr change.
         let profile = ProfileCache(server: server, account: current.id)

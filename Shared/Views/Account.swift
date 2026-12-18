@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LoginView: View {
     @Environment(Session.self) private var session
+    @State private var gate = ProfileGate()
     @State private var username = ""
     @State private var password = ""
     @State private var code: String?
@@ -59,7 +60,9 @@ struct LoginView: View {
                             Label("Quick Connect", systemImage: "qrcode").frame(minHeight: 44).contentShape(.rect)
                         }
                         if session.current == nil, !session.accounts.isEmpty {
-                            SavedProfileButton(session.accounts, select: session.use)
+                            SavedProfileButton(session.accounts) { account in
+                                session.select(account, gate: gate)
+                            }
                         } else if session.current == nil {
                             Button {
                                 focus = nil
@@ -92,6 +95,7 @@ struct LoginView: View {
         #endif
         .scrollBounceBehavior(.basedOnSize)
         .background { EchoBackdrop(login: true).ignoresSafeArea() }
+        .profilePrompts(gate)
         .onAppear {
             if session.current == nil, session.server == "http://" { session.server = "" }
         }
@@ -135,10 +139,10 @@ struct LoginView: View {
     }
 }
 
-/// Les comptes et les serveurs. Les identifiants d'un compte valent pour Jellyfin et pour Seerr :
-/// un compte ne se règle pas, il s'utilise ou se déconnecte. Les adresses, elles, sont communes.
+/// Les réglages d’accès sont propres au profil. Les adresses des serveurs sont communes.
 struct SettingsView: View {
     @Environment(Session.self) private var session
+    @State private var gate = ProfileGate()
     @State private var adding = false
     @State private var chosen: Account?
     @State private var seerrFor: Account?
@@ -148,6 +152,7 @@ struct SettingsView: View {
     var body: some View {
         SettingsPage {
             #if os(tvOS)
+            controls
             ServersSection()
             accounts
             EchoWordmark(.projecteur, size: 32)
@@ -158,19 +163,20 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity)
             #endif
         }
+        .profilePrompts(gate)
         .confirmationDialog(chosen?.userName ?? "", isPresented: Binding(get: { chosen != nil }, set: { if !$0 { chosen = nil } }),
                             titleVisibility: .visible, presenting: chosen) { account in
-            if account != session.current { Button("Utiliser ce compte") { session.use(account) } }
+            if account != session.current { Button("Utiliser ce compte") { session.select(account, gate: gate) } }
             // Un compte d'avant les serveurs communs : sa connexion Seerr se rattrape ici.
-            if !session.hasSeerr(account), session.hasSeerrServer {
+            if canConnectSeerr(account) {
                 Button("Connecter Seerr") { password = ""; seerrFor = account }
             }
-            Button("Se déconnecter", role: .destructive) { session.remove(account) }
+            Button("Se déconnecter", role: .destructive) { session.remove(account, gate: gate) }
         }
         .alert("Seerr pour \(seerrFor?.userName ?? "")", isPresented: Binding(get: { seerrFor != nil }, set: { if !$0 { seerrFor = nil } })) {
             SecureField("Mot de passe Jellyfin", text: $password)
             Button("Connecter") {
-                guard let account = seerrFor else { return }
+                guard let account = seerrFor, canConnectSeerr(account) else { return }
                 Task {
                     do { try await session.connectSeerr(account, password: password) }
                     catch { self.error = error.localizedDescription }
@@ -197,11 +203,31 @@ struct SettingsView: View {
         #endif
     }
 
+    @ViewBuilder private var controls: some View {
+        if let account = session.current {
+            ProfileControls(access: session.access, id: account.id, name: account.userName,
+                            multiple: session.accounts.count > 1, lock: session.lock, changed: session.accessChanged)
+        }
+    }
+
+    private func addAccount() {
+        gate.authorize(session.access, parent: true) { adding = true }
+    }
+
+    private func canUseSeerr(_ account: Account) -> Bool {
+        !session.access.isChild(account.id) && (account == session.current || !session.access.needsPIN(account.id))
+    }
+
+    private func canConnectSeerr(_ account: Account) -> Bool {
+        canUseSeerr(account) && session.hasSeerrServer && !session.hasSeerr(account)
+    }
+
     #if !os(tvOS)
     // MARK: iPhone, iPad et Mac : des cartes, comme les Réglages du Mac
 
     @ViewBuilder private var cards: some View {
-        ViewingProfiles()
+        if session.accounts.count > 1 { ViewingProfiles() }
+        controls
         SettingsCard("Comptes") { accountRows }
         SettingsCard("Serveurs", footer: "Les mêmes pour tous les comptes : un compte ajouté donne une seule fois son identifiant et son mot de passe, valables pour les deux.") {
             servers
@@ -212,20 +238,22 @@ struct SettingsView: View {
     private var accountRows: some View {
         VStack(spacing: 0) {
             ForEach(session.accounts) { account in
-                AccountRow(account.userName, subtitle: session.hasSeerr(account) ? "Jellyfin et Seerr" : "Jellyfin",
+                AccountRow(account.userName, subtitle: canUseSeerr(account) && session.hasSeerr(account) ? "Jellyfin et Seerr" : "Jellyfin",
                            current: account == session.current ? "Profil en cours" : nil, showsDivider: true) { side in
                     AccountFace(account: account, side: side)
                 } actions: {
-                    if account != session.current { Button("Utiliser ce compte", systemImage: "person.crop.circle") { session.use(account) } }
-                    if !session.hasSeerr(account), session.hasSeerrServer {
+                    if account != session.current {
+                        Button("Utiliser ce compte", systemImage: "person.crop.circle") { session.select(account, gate: gate) }
+                    }
+                    if canConnectSeerr(account) {
                         Button("Connecter Seerr", systemImage: "link") { password = ""; seerrFor = account }
                     }
                     Button("Se déconnecter", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                        session.remove(account)
+                        session.remove(account, gate: gate)
                     }
                 }
             }
-            Button { adding = true } label: {
+            Button { addAccount() } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "plus").font(.headline).foregroundStyle(Color.echoButton)
                         .frame(width: 40, height: 40).background(Color.white.opacity(0.08), in: .circle)
@@ -256,12 +284,12 @@ struct SettingsView: View {
             ProfileStrip { side in
                 ForEach(session.accounts) { account in
                     Button { chosen = account } label: {
-                        ProfileBubble(name: account.userName, caption: session.hasSeerr(account) ? "Seerr" : nil,
+                        ProfileBubble(name: account.userName, caption: canUseSeerr(account) && session.hasSeerr(account) ? "Seerr" : nil,
                                       current: account == session.current, side: side) { AccountFace(account: account, side: side) }
                     }
                     .buttonStyle(.bubble)
                 }
-                Button { adding = true } label: { ProfileBubble(name: "Ajouter", symbol: "plus", side: side) }
+                Button { addAccount() } label: { ProfileBubble(name: "Ajouter", symbol: "plus", side: side) }
                     .buttonStyle(.bubble)
                     .accessibilityLabel("Ajouter un compte")
             }
@@ -290,21 +318,17 @@ struct ServersSection: View {
 
 struct ViewingProfiles: View {
     @Environment(Session.self) private var session
+    @State private var gate = ProfileGate()
     var done: (() -> Void)?
 
     var body: some View {
-        ProfilePage(.watch, accounts: session.accounts, current: session.current, companions: session.companions,
+        ProfilePage(.watch, access: session.access, accounts: session.accounts, current: session.current, companions: session.companions,
                     select: { lead, others in
-            #if os(tvOS)
-            TVRoot.chosen = true
-            #endif
-            if lead != session.current { session.use(lead) }
-            guard session.current == lead else { return }
-            session.setCompanions(others)
-            done?()
+            session.select(lead, companions: others, gate: gate, done: done)
         }) { account, side in
             AccountFace(account: account, side: side)
         }
+        .profilePrompts(gate)
     }
 }
 

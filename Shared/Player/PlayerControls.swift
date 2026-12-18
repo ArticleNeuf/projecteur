@@ -114,6 +114,7 @@ struct PlayerControls: View {
 
     /// Un iPhone en portrait : peu de largeur, les réglages passent dans « … ».
     private var portrait: Bool { horizontalSizeClass == .compact && verticalSizeClass == .regular }
+    private var childPlayback: Bool { model.controller?.childPlayback == true }
 
     var body: some View {
         ZStack {
@@ -226,10 +227,10 @@ struct PlayerControls: View {
                 Scrubber(model: model)
                 Text("−" + Self.time(max(0, model.duration - (model.scrubbing ?? model.elapsed))))
                 HStack(spacing: 6) {
-                    menu("gauge.with.dots.needle.67percent", "Vitesse de lecture", width: 30) { speedPicker }
+                    if !childPlayback { menu("gauge.with.dots.needle.67percent", "Vitesse de lecture", width: 30) { speedPicker } }
                     if !model.subtitleTracks.isEmpty { menu("captions.bubble", "Sous-titres", width: 30) { subtitlePicker } }
                     if model.audioTracks.count > 1 { menu("waveform", "Audio", width: 30) { audioPicker } }
-                    if model.online { menu("slider.horizontal.3", "Qualité", width: 30) { qualityPicker } }
+                    if !childPlayback && model.online { menu("slider.horizontal.3", "Qualité", width: 30) { qualityPicker } }
                 }
             }
             .font(.system(size: 11, weight: .medium)).monospacedDigit()
@@ -302,7 +303,9 @@ struct PlayerControls: View {
                 }
                 Spacer(minLength: 0)
                 // Sur iPad, la pastille des réglages dépasse de 10 pt la barre à droite.
-                menus.padding(.trailing, Self.pad ? -10 : 0)
+                if !childPlayback || !model.subtitleTracks.isEmpty || model.audioTracks.count > 1 {
+                    menus.padding(.trailing, Self.pad ? -10 : 0)
+                }
             }
             scrubber
         }
@@ -354,10 +357,10 @@ struct PlayerControls: View {
     private var menus: some View {
         if portrait {
             Menu {
-                Menu("Vitesse de lecture", systemImage: "gauge.with.dots.needle.67percent") { speedPicker }
+                if !childPlayback { Menu("Vitesse de lecture", systemImage: "gauge.with.dots.needle.67percent") { speedPicker } }
                 if !model.subtitleTracks.isEmpty { Menu("Sous-titres", systemImage: "captions.bubble") { subtitlePicker } }
                 if model.audioTracks.count > 1 { Menu("Audio", systemImage: "waveform") { audioPicker } }
-                if model.online { Menu("Qualité", systemImage: "slider.horizontal.3") { qualityPicker } }
+                if !childPlayback && model.online { Menu("Qualité", systemImage: "slider.horizontal.3") { qualityPicker } }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
             }
@@ -367,10 +370,10 @@ struct PlayerControls: View {
         } else {
             // Comme le système : des icônes de 45 pt espacées de 10, la pastille au ras.
             HStack(spacing: 10) {
-                menu("gauge.with.dots.needle.67percent", "Vitesse de lecture") { speedPicker }
+                if !childPlayback { menu("gauge.with.dots.needle.67percent", "Vitesse de lecture") { speedPicker } }
                 if !model.subtitleTracks.isEmpty { menu("captions.bubble", "Sous-titres") { subtitlePicker } }
                 if model.audioTracks.count > 1 { menu("waveform", "Audio") { audioPicker } }
-                if model.online { menu("slider.horizontal.3", "Qualité") { qualityPicker } }
+                if !childPlayback && model.online { menu("slider.horizontal.3", "Qualité") { qualityPicker } }
             }
             .padding(.horizontal, 1)
             .glassEffect(.regular.interactive(), in: .capsule)

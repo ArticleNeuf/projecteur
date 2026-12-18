@@ -17,6 +17,26 @@ prévu pour du MPEG-TS) : `SubtitleFix` réécrit les manifestes pour le supprim
 téléchargements (`AVAssetDownloadURLSession`) n'en ont pas besoin : AVFoundation corrige
 lui-même à l'enregistrement.
 
+## Accès aux profils
+
+Un seul compte connecté s’ouvre directement. Avec plusieurs comptes, ouvrir celui à utiliser
+au démarrage puis activer « Profil par défaut » dans les réglages du compte. Désactiver
+l’option pour retrouver le choix au lancement.
+
+« Créer un code PIN » protège ce profil avec quatre chiffres, y compris au démarrage
+et lors d’un changement de profil. « Verrouiller maintenant » ferme la session de lecture
+et conserve le compte sur cet appareil.
+
+Avant d’activer le mode enfant, configurer sur Jellyfin un compte avec les droits souhaités
+puis le connecter à l’app. L’espace enfant donne accès aux films, séries et épisodes accessibles sur Jellyfin. Seerr, les téléchargements partagés et la lecture en groupe sont désactivés.
+Tout ce que le serveur autorise pour cette bibliothèque peut être affiché. L’app ne change
+aucun droit sur le serveur.
+
+Le premier profil enfant permet de créer le code parental. Il ouvre « Espace parents »
+et protège les profils adultes sans PIN personnel. Pour désactiver le mode enfant,
+ouvrir « Espace parents » depuis la bibliothèque de l’enfant. Ces réglages sont propres
+à chaque appareil et à chaque application.
+
 ## Signature
 L'Apple TV et son extension partagent le groupe `group.fr.cbrunie.projecteur` (compte courant
 et jeton) : il doit exister sur le compte développeur. Les téléchargements en arrière-plan
