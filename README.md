@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/ArticleNeuf">ArticleNeuf</a> &nbsp;·&nbsp; <strong>Alinéa 02</strong>
+  <br><sub><a href="https://github.com/ArticleNeuf/.github#readme">Manifeste</a> &nbsp;·&nbsp; <a href="LICENSE">AGPL v3</a></sub>
 </p>
 
 **Projecteur** brings your [Jellyfin](https://jellyfin.org/) library to iPhone, iPad, Mac and Apple TV. Watch an episode together on one screen and everyone’s profile remembers where you left off.
@@ -85,3 +86,10 @@ For an unsigned simulator build without Keychain access, add these arguments to 
 | Download a title on iPhone, iPad or Mac | `-debugDownload <id>` |
 | Measure scrolling performance | `-debugScroll YES` |
 | Compare the demo with Apple’s `AVPlayerViewController` | `-debugNativePlayer YES` |
+
+## License and credits
+
+Projecteur is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+
+The demo clips and artwork retain their Creative Commons licenses.
+See the [film credits and license terms](Demo/CREDITS.md).
