@@ -1,75 +1,87 @@
-# Projecteur
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/ArticleNeuf/.github/main/profile/banners/projecteur.png" width="100%" alt="Projecteur">
+</h1>
 
-Client natif SwiftUI pour [Jellyfin](https://jellyfin.org) (10.9+, testé sur 12.4) et
-Seerr / Jellyseerr / Overseerr (testé sur Seerr 3.5). iPhone, iPad, Mac (Catalyst) et Apple TV.
-iOS/tvOS 26+, Swift 6, interface partagée avec [Coulisse](../coulisse/README.md).
+<p align="center">
+  <a href="https://github.com/ArticleNeuf">ArticleNeuf</a> &nbsp;·&nbsp; <strong>Paragraph 02</strong>
+</p>
 
-- `Shared/` : tout le code (API, lecteur, téléchargements, vues), compilé par les deux apps.
-- `iOS/` : Info.plist, icône et droits Mac de la target `Projecteur` (iPhone, iPad, Mac).
-- `TV/` : Info.plist, icônes, Top Shelf et droits de la target `ProjecteurTV`.
-- `TopShelf/` : l'extension `ProjecteurTopShelf` (« Reprendre » et « À suivre » sur l'accueil de l'Apple TV).
+**Projecteur** brings your [Jellyfin](https://jellyfin.org/) library to iPhone, iPad, Mac and Apple TV. Watch an episode together on one screen and everyone’s profile remembers where you left off.
 
-## Lecture
-`AVPlayerViewController` sur le HLS fMP4 de Jellyfin. Les sous-titres texte arrivent en
-pistes WebVTT dans le menu natif, les sous-titres image (PGS) sont incrustés par le serveur.
-Jellyfin écrit un décalage de 10 s en dur dans ses WebVTT (`X-TIMESTAMP-MAP=MPEGTS:900000`,
-prévu pour du MPEG-TS) : `SubtitleFix` réécrit les manifestes pour le supprimer. Les
-téléchargements (`AVAssetDownloadURLSession`) n'en ont pas besoin : AVFoundation corrige
-lui-même à l'enregistrement.
+Stream films and series, use AirPlay or Picture in Picture, or download videos on iPhone, iPad and Mac for offline viewing. Connect Seerr, Jellyseerr or Overseerr to discover titles, request a film or season and track its arrival. Sign in with Jellyfin 10.9 or later. The app has been tested with Jellyfin 12.4 and Seerr 3.5.
 
-## Accès aux profils
+## Try the demo
 
-Un seul compte connecté s’ouvre directement. Avec plusieurs comptes, ouvrir celui à utiliser
-au démarrage puis activer « Profil par défaut » dans les réglages du compte. Désactiver
-l’option pour retrouver le choix au lancement.
+On first launch, leave the server field empty and choose **Try the demo**. You can also enter `demo` as both the server and username and leave the password blank. The demo runs locally and streams [Blender Studio excerpts](Demo/CREDITS.md) from GitHub.
 
-« Créer un code PIN » protège ce profil avec quatre chiffres, y compris au démarrage
-et lors d’un changement de profil. « Verrouiller maintenant » ferme la session de lecture
-et conserve le compte sur cet appareil.
+To try watching together, add `demo2` on the same server. This profile has a photo and starts 20 seconds into each clip. Select both profiles and open a film to choose where to start.
 
-Avant d’activer le mode enfant, configurer sur Jellyfin un compte avec les droits souhaités
-puis le connecter à l’app. L’espace enfant donne accès aux films, séries et épisodes accessibles sur Jellyfin. Seerr, les téléchargements partagés et la lecture en groupe sont désactivés.
-Tout ce que le serveur autorise pour cette bibliothèque peut être affiché. L’app ne change
-aucun droit sur le serveur.
+## Watch together
 
-Le premier profil enfant permet de créer le code parental. Il ouvre « Espace parents »
-et protège les profils adultes sans PIN personnel. Pour désactiver le mode enfant,
-ouvrir « Espace parents » depuis la bibliothèque de l’enfant. Ces réglages sont propres
-à chaque appareil et à chaque application.
+In **Settings**, turn on **Watch together** and select other profiles on the same Jellyfin server. On Apple TV, choose **Together** under **Who’s watching?** and confirm the group.
 
-## Regarder ensemble
+The main profile starts the stream. If viewers have different resume points, choose where to begin. Projecteur sends Jellyfin a start event, progress updates and a stop event for each profile. Switching the main profile or closing the app ends the group.
 
-Dans Réglages, activer « Regarder ensemble » et cocher les autres profils du même serveur.
-Sur Apple TV, choisir « Ensemble » dans « Qui regarde ? » puis valider les profils.
-Le profil principal ouvre le flux. Si les positions diffèrent, choisir où reprendre.
-Jellyfin reçoit le démarrage, la progression et l’arrêt pour chaque profil de la séance.
-Le groupe se dissout au changement de profil principal ou à la fermeture de l’app.
+## Profiles and parental controls
 
-Pour essayer, utiliser le serveur `demo` avec les comptes `demo` et `demo2`. Le second
-profil a une photo et une reprise à 20 secondes sur les films et épisodes de démonstration.
+- A single account opens automatically. With several accounts, select one and enable **Default profile** in its settings. Turn it off to choose a profile at launch.
+- Choose **Create a PIN** to require four digits at launch and when switching profiles. **Lock now** ends playback and keeps the account on the device.
+- Set the child’s permissions in Jellyfin first, then sign in with that account. The child can see every film, series and episode the server allows. **Kids mode** leaves server permissions unchanged and disables Seerr, shared downloads and group viewing.
+- Set a parental PIN when creating the first child profile. It protects adult profiles without a personal PIN and opens the **Parents’ area** from the child’s library, where you can turn off kids mode. These settings are local to each app and device.
 
-## Signature
-L'Apple TV et son extension partagent le groupe `group.fr.cbrunie.projecteur` (compte courant
-et jeton) : il doit exister sur le compte développeur. Les téléchargements en arrière-plan
-demandent une app signée par une équipe.
+## Build from source
 
-## Interface partagée
+Use Xcode 26 or later with Swift 6. The SwiftUI app targets iOS and iPadOS 26+, Mac Catalyst and tvOS 26+.
 
-Placer le dépôt [coulisse](https://github.com/cbrunie/coulisse) dans `../coulisse` avec une
-révision qui fournit `rootPageHeader`, `NavigationAvatar.menu`, `ServerUnavailable` et `SavedProfileButton`
-en plus de `CollectionPage` et `ProfilePage`. Xcode utilise le paquet local pour iOS, Mac Catalyst et tvOS. Le projet de cette app s’ouvre seul avec ce voisin. Pour travailler sur les deux apps,
-placer `projecteur`, `platine` et `coulisse` côte à côte et ouvrir
-`projecteur/Coulisse.xcworkspace`. Les changements du kit s’appliquent à la recompilation.
+Clone [Coulisse](https://github.com/ArticleNeuf/coulisse) alongside `projecteur`. Xcode resolves the shared UI package from `../coulisse` on all platforms. Open `Projecteur.xcodeproj` or build for the iOS Simulator from `projecteur`.
 
-Depuis `projecteur`, `python3 outils/verifier_coulisse.py --build` vérifie les usages partagés,
-exécute les tests de Coulisse sur Mac Catalyst et compile les six variantes des apps.
+```sh
+xcodebuild -project Projecteur.xcodeproj -scheme Projecteur \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+```
 
-## Compiler
+### Signing and background downloads
 
-    xcodebuild -project Projecteur.xcodeproj -scheme Projecteur \
-      -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+Background downloads require a build signed by a development team. For Apple TV, register the `group.fr.cbrunie.projecteur` App Group on your developer account so the app and its Top Shelf extension can share the active account and session token.
 
-Arguments de lancement en DEBUG (simulateur sans trousseau) :
-`-server http://localhost:8096 -userId <id> -userName <nom> -debugToken <jeton>`, plus
-`-openURL projecteur://item/<id>` (ou `play/<id>`), `-debugTab discover`, `-debugLibrary Movie` (ou `Series`), `-debugOpenLatest Movie` (ou `Series`), `-debugOpenTrending YES`, `-debugScroll YES` (défilement automatique, pour mesurer la fluidité), `-debugAdmin YES`, `-debugRequests YES`, `-debugAccount YES`, `-debugOpenPerson YES`, `-debugOpenTMDBPerson 6193`, `-debugQuery dune` (la recherche préremplie),
-`-seerr http://localhost:5055 -debugSeerrPassword <mdp>`, `-debugDownload <id>`.
+### Shared development
+
+Use a Coulisse revision that includes `CollectionPage`, `ProfilePage`, `rootPageHeader`, `NavigationAvatar.menu`, `ServerUnavailable` and `SavedProfileButton`. Rebuild to pick up local changes.
+
+To work on both apps, clone [Platine](https://github.com/ArticleNeuf/platine) into `../platine` and open `Coulisse.xcworkspace`. From `projecteur`, run `python3 outils/verifier_coulisse.py --build` to check shared UI usage, run offline checks, test Coulisse on Mac Catalyst and build both apps for all three platforms.
+
+### Project layout
+
+| Directory | Contents |
+| --- | --- |
+| `Shared/` | API clients, player, downloads and views shared by both app targets |
+| `iOS/` | `Projecteur` configuration, app icon and Mac entitlements |
+| `TV/` | `ProjecteurTV` configuration, icons, Top Shelf assets and entitlements |
+| `TopShelf/` | `ProjecteurTopShelf` extension for Continue Watching and Next Up on the Apple TV Home Screen |
+
+### Playback and subtitles
+
+Projecteur uses `AVPlayer` with custom controls to play Jellyfin’s fMP4 HLS streams. Text subtitles appear as selectable WebVTT tracks. Jellyfin burns image subtitles such as PGS into the video.
+
+Jellyfin’s WebVTT timestamp map (`X-TIMESTAMP-MAP=MPEGTS:900000`) assumes a 10-second MPEG-TS offset. fMP4 segments start at zero, so [SubtitleFix](Shared/Player/SubtitleFix.swift) rewrites HLS manifests to request WebVTT with `AddVttTimeMap=false`. For downloads via `AVAssetDownloadURLSession`, AVFoundation corrects the timing as it saves the stream.
+
+### Debug launch arguments
+
+For an unsigned simulator build without Keychain access, add these arguments to the Debug scheme in Xcode. Use test credentials and keep them out of shared schemes.
+
+```text
+-server http://localhost:8096 -userId <id> -userName <name> -debugToken <token>
+```
+
+| Action | Arguments |
+| --- | --- |
+| Open a title or play it | `-openURL projecteur://item/<id>` or `-openURL projecteur://play/<id>` |
+| Browse a library or open its latest addition | `-debugLibrary Movie` or `-debugOpenLatest Movie` (both also accept `Series`) |
+| Open Discover or the first trending title | `-debugTab discover` or `-debugOpenTrending YES` |
+| Open a person’s page | `-debugOpenPerson YES` or `-debugOpenTMDBPerson 6193` |
+| Prefill search | `-debugQuery dune` |
+| Open administration, requests or account settings | `-debugAdmin YES`, `-debugRequests YES` or `-debugAccount YES` |
+| Connect to Seerr | `-seerr http://localhost:5055 -debugSeerrPassword <password>` |
+| Download a title on iPhone, iPad or Mac | `-debugDownload <id>` |
+| Measure scrolling performance | `-debugScroll YES` |
+| Compare the demo with Apple’s `AVPlayerViewController` | `-debugNativePlayer YES` |
