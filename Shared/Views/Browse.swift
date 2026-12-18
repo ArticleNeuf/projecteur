@@ -30,7 +30,7 @@ struct LibraryHome: View {
                     }
                 }
             }
-            .padding(.vertical)
+            .rootPagePadding()
         }
         #if !os(tvOS)
         .rootPageHeader("Bibliothèque", showsAction: isAdmin) {
