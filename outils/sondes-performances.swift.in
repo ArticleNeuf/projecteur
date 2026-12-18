@@ -125,7 +125,10 @@ func selections() {
             precondition(session.accounts == (status == 0 || status == 202 ? ["A", "B"] : ["B"]))
             precondition(session.current == (status == 0 ? "A" : "B"))
         }
-        print("Déconnexion · le compte B est conservé après succès, 401, panne et bascule")
+        let offline = Accounts()
+        offline.logoutToLogin()
+        precondition(offline.current == nil && offline.accounts == ["B"])
+        print("Déconnexion · profil B conservé, retour au formulaire en cas de panne")
     }
 }
 

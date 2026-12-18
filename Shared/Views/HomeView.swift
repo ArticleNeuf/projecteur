@@ -4,12 +4,14 @@ import SwiftUI
 /// les derniers ajouts de chaque bibliothèque.
 struct HomeView: View {
     @Environment(\.jellyfin) private var jellyfin
+    @Environment(\.navigationAvatar) private var avatar
+    @Environment(Session.self) private var session
     // nil tant que rien n'est arrivé : un squelette tient la place.
     @State private var featured: [Item]?
     @State private var resume: [Item]?
     @State private var nextUp: [Item]?
     @State private var latest: [(library: Item, items: [Item])]?
-    @State private var error: String?
+    @State private var error: (any Error)?
     @State private var settings = false
 
     var body: some View {
@@ -37,33 +39,24 @@ struct HomeView: View {
                     SkeletonShelf()
                 }
                 if let error {
-                    EmptyState("Serveur injoignable", systemImage: "wifi.exclamationmark", description: Text(error))
+                    ServerUnavailable(error, retry: load, logout: session.logoutToLogin)
                 }
             }
             .padding(.bottom, Metrics.margin)
         }
         .fullBleed(featured?.isEmpty != true)
-        .diskFirstTask { await load() }
+        .diskFirstTask(id: session.companions) { await load() }
         .refreshable { await load() }
         .reloadOnPlayback { await load() }
         #if !os(tvOS)
-        // Le titre n'apparaît dans la barre qu'une fois l'en-tête dépassé.
-        .titleAfterHeader("Accueil", brand: .projecteur)
-        .floatingBack(false)
-        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
-        // Comme Platine : le compte et les téléchargements derrière l'avatar ; sur Apple TV, Réglages est un onglet.
-        .toolbar {
-            // Sur iPad et Mac, le compte et les téléchargements sont dans la barre latérale.
-            if !Metrics.wide { ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button("Réglages", systemImage: "gearshape") { settings = true }
-                    NavigationLink(value: DownloadsRoute()) { Label("Téléchargements", systemImage: "arrow.down.circle") }
-                } label: {
-                    Image(systemName: "person.crop.circle")
-                }
-                .accessibilityLabel("Réglages et téléchargements")
-            } }
+        .rootPageHeader("Accueil", brand: .projecteur, hero: true, showsAction: !Metrics.wide) {
+            let names = ([session.userName] + session.companions.map(\.userName)).joined(separator: " + ")
+            avatar.menu("Réglages et téléchargements", account: names, together: !session.companions.isEmpty) {
+                Button("Réglages", systemImage: "gearshape") { settings = true }
+                NavigationLink(value: DownloadsRoute()) { Label("Téléchargements", systemImage: "arrow.down.circle") }
+            }
         }
+        .floatingBack(false)
 
         #if DEBUG
         // `-debugAccount YES` : la page Compte ouverte au lancement, pour les captures.
@@ -89,9 +82,18 @@ struct HomeView: View {
         async let latest = Self.latest(jellyfin)
         if let found = await featured { self.featured = found }
         // Ensemble : les rayons de chacun réunis, ceux du premier profil d'abord.
-        let others = Session.shared.companionClients.map(\.jellyfin)
-        if let found = await resume { self.resume = await Self.together(found, others) { try await $0.resume() } }
-        if let found = await nextUp { self.nextUp = await Self.together(found, others) { try await $0.nextUp() } }
+        let group = session.companions
+        let others = session.companionClients.map(\.jellyfin)
+        if let found = await resume {
+            let items = await Self.together(found, others) { try await $0.resume() }
+            guard !Task.isCancelled, group == session.companions else { return }
+            self.resume = items
+        }
+        if let found = await nextUp {
+            let items = await Self.together(found, others) { try await $0.nextUp() }
+            guard !Task.isCancelled, group == session.companions else { return }
+            self.nextUp = items
+        }
         do {
             self.latest = try await latest
             error = nil
@@ -99,7 +101,7 @@ struct HomeView: View {
         } catch {
             // Depuis le disque, l'absence de réponse gardée n'est pas une panne.
             guard !fromDisk else { return }
-            self.error = error.localizedDescription
+            self.error = error
             self.featured = self.featured ?? []
             self.resume = self.resume ?? []
             self.latest = self.latest ?? []
@@ -149,13 +151,16 @@ struct Hero: View {
                 TitleLogo(item: item, height: Metrics.wide ? 120 : Metrics.landscape * 0.38, alignment: Metrics.wide ? .bottomLeading : .center)
             } actions: {
                 PlayButton(item: item)
+                #if os(tvOS)
+                RoundButton(symbol: "info.circle", label: "Voir la fiche") { open(item) }
+                #endif
                 ItemMenuButton(item: item)
             }
         }
     }
 }
 
-/// « Lire », « Reprendre · 42 min » ou « Lire S2 · É3 » pour une série.
+/// L'épisode et le temps restant suivent la même règle de reprise que le lecteur.
 struct PlayButton: View {
     let item: Item
     var audio: Int?
@@ -164,6 +169,16 @@ struct PlayButton: View {
     @State private var next: Item?
 
     private var target: Item? { item.type == "Series" || item.type == "Season" ? next : item }
+    private var episode: String? { target?.episodeLabel }
+    private var isResume: Bool {
+        guard let target else { return false }
+        return PlaybackPosition.resume(target.resumeSeconds, duration: target.runtime) > 0
+    }
+
+    private var remaining: String? {
+        guard isResume, let target, target.runtime > 0 else { return nil }
+        return (target.runtime - target.resumeSeconds).duration
+    }
 
     var body: some View {
         button
@@ -179,31 +194,41 @@ struct PlayButton: View {
         Button {
             if let target { PlayerController.play(target, with: jellyfin, audio: audio, subtitle: subtitle) }
         } label: {
-            if let target, let progress = target.progress {
-                // « ▶ ━━━━── 41 min » : où l'on en est, et ce qui reste.
-                HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                if isResume, let progress = target?.progress {
+                    ZStack {
+                        Circle().stroke(lineWidth: 3).opacity(0.22)
+                        Circle().trim(from: 0, to: progress)
+                            .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Image(systemName: "play.fill").imageScale(.small)
+                    }
+                    .frame(width: ringSize, height: ringSize)
+                } else {
                     Image(systemName: "play.fill")
-                    ProgressView(value: progress).tint(Color.brandContent).frame(width: 70)
-                        .accessibilityValue(Text(progress, format: .percent))
-                    Text((target.runtime - target.resumeSeconds).duration).monospacedDigit()
                 }
-                .padding(.horizontal, 14).frame(minHeight: 34)
-            } else {
-                Label(label, systemImage: "play.fill").lineLimit(1)
-                    .padding(.horizontal, 14).frame(minWidth: 130, minHeight: 34)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(isResume ? "Reprendre" : "Lire")
+                    if episode != nil || remaining != nil {
+                        Text([episode, remaining.map { "Reste \($0)" }].compactMap { $0 }.joined(separator: " • "))
+                            .font(.caption.weight(.semibold)).monospacedDigit()
+                    }
+                }
             }
+            .foregroundStyle(Color.brandContent)
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(minWidth: isResume || episode != nil ? nil : 120, minHeight: 34)
         }
+        .accessibilityLabel([isResume ? "Reprendre" : "Lire", episode, target?.title].compactMap { $0 }.joined(separator: " "))
+        .accessibilityValue(remaining.map { "Temps restant, \($0)" } ?? "")
         .disabled(target == nil)
     }
 
-    private var label: String {
-        guard let target else { return "Lire" }
-        let episode = target.type == "Episode" && target.id != item.id ? " \(target.episodeLabel ?? "")" : ""
-        if target.resumeSeconds > 0 {
-            return "Reprendre\(episode) · \((target.runtime - target.resumeSeconds).duration)"
-        }
-        return "Lire\(episode)"
-    }
+    #if os(tvOS)
+    private let ringSize: CGFloat = 52
+    #else
+    @ScaledMetric(relativeTo: .headline) private var ringSize: CGFloat = 30
+    #endif
 
     /// Pour une série : l'épisode à suivre, sinon le tout premier.
     private func findNext() async {

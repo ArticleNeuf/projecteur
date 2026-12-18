@@ -106,6 +106,7 @@ private struct GeometryPixels: ViewModifier {
 struct LogoImage<Fallback: View>: View {
     let url: URL?
     var maxPixels = 900
+    var contentMode: ContentMode = .fit
     @ViewBuilder var fallback: Fallback
     @State private var loaded: (key: ImageKey, image: UIImage?)?
 
@@ -115,7 +116,7 @@ struct LogoImage<Fallback: View>: View {
         let cached = current == nil ? key.cached : nil
         Group {
             if let shown = current ?? cached {
-                Image(uiImage: shown).resizable().scaledToFit()
+                Image(uiImage: shown).resizable().aspectRatio(contentMode: contentMode)
             } else if url == nil || loaded?.key == key {
                 fallback
             } else {

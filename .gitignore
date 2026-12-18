@@ -4,3 +4,6 @@ build/
 DerivedData/
 buildServer.json
 AppStore/screenshots/
+
+# Documentation locale
+*.md

@@ -10,6 +10,7 @@ nonisolated struct Jellyfin {
     var token: String?
     var userId: String = ""
     var cache = ProfileCache()
+    var isCompanion = false
 
     enum Failure: LocalizedError {
         case status(Int)
@@ -32,7 +33,10 @@ nonisolated struct Jellyfin {
     }()
 
     var authorization: String {
-        var header = #"MediaBrowser Client="Projecteur", Device="\#(Self.deviceName)", DeviceId="\#(Self.deviceId)", Version="1.0""#
+        // Jellyfin 10.9 et 10.10 identifient la session de lecture par client et appareil.
+        // Un autre profil ne doit pas prendre la place de celui qui reçoit le flux HLS.
+        let device = isCompanion ? Self.deviceId + "-" + userId : Self.deviceId
+        var header = #"MediaBrowser Client="Projecteur", Device="\#(Self.deviceName)", DeviceId="\#(device)", Version="1.0""#
         if let token { header += #", Token="\#(token)""# }
         return header
     }
@@ -54,11 +58,12 @@ nonisolated struct Jellyfin {
     }
 
     @concurrent
-    private func response(_ method: String = "GET", _ path: String, _ query: [String: String?] = [:], body: sending Any? = nil) async throws -> CachedResponse {
+    private func response(_ method: String = "GET", _ path: String, _ query: [String: String?] = [:], body: sending Any? = nil,
+                          timeout: TimeInterval = 60) async throws -> CachedResponse {
         var components = URLComponents(url: server.appending(path: path), resolvingAgainstBaseURL: false)!
         let items = query.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }
         if !items.isEmpty { components.queryItems = items.sorted { $0.name < $1.name } }
-        var request = URLRequest(url: components.url!)
+        var request = URLRequest(url: components.url!, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
         if let body {
@@ -140,15 +145,6 @@ nonisolated struct Jellyfin {
     func saveConfiguration(_ json: Data) async throws {
         guard let object = try JSONSerialization.jsonObject(with: json) as? [String: Any] else { throw URLError(.cannotParseResponse) }
         _ = try await data("POST", "System/Configuration", body: object)
-    }
-
-    // MARK: Mon compte
-
-    /// La photo du compte ; `version` change après un envoi, pour ne pas garder l'ancienne en cache.
-    func avatar(version: Int = 0) -> URL? {
-        var components = URLComponents(url: server.appending(path: "UserImage"), resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "userId", value: userId), URLQueryItem(name: "v", value: String(version))]
-        return components?.url
     }
 
     // MARK: Connexion
@@ -249,14 +245,18 @@ nonisolated struct Jellyfin {
         return try await post("Items/\(item.id)/PlaybackInfo", ["userId": userId], body: body)
     }
 
-    /// La position de lecture d'un titre pour ce compte, sans session de lecture : un compte qui
-    /// regarde avec celui qui joue (« Ensemble » sur Apple TV).
-    func savePosition(_ id: String, ticks: Int64) async {
-        _ = try? await data("POST", "UserItems/\(id)/UserData", ["userId": userId], body: ["PlaybackPositionTicks": ticks])
+    /// L'accueil mélange les rayons de plusieurs profils. Relire la position de chacun,
+    /// y compris celle du profil principal, sans télécharger la fiche entière.
+    func resumeSeconds(_ id: String) async throws -> Double {
+        let payload = try await response("GET", "UserItems/\(id)/UserData", ["userId": userId], timeout: 5)
+        let data = try payload.decode { try Self.decoder.decode(UserData?.self, from: $0) }
+        return (data?.playbackPositionTicks ?? 0).seconds
     }
 
-    func report(_ event: String, _ body: sending [String: Any]) async {
-        _ = try? await data("POST", "Sessions/Playing" + event, body: body)
+    func report(_ report: PlaybackReport) async {
+        let query = Demo.isDemo(server) ? ["userId": userId] : [:]
+        _ = try? await response("POST", "Sessions/Playing" + report.event.rawValue, query,
+                                body: report.body(isCompanion: isCompanion), timeout: 10)
     }
 
     /// L'adresse de Seerr que l'admin a donnée au plugin JellyTV du serveur, s'il est installé.
@@ -346,6 +346,9 @@ nonisolated struct Item: Codable, Identifiable, Hashable {
     var name: String?
     var type: String?
     var collectionType: String?
+    var locationType: String?
+    var isPlaceHolder: Bool?
+    var playAccess: String?
     var overview: String?
     var taglines: [String]?
     var productionYear: Int?

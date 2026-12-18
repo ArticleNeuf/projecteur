@@ -80,21 +80,10 @@ struct DiscoverView: View {
         }
         .fullBleed(!trending.isEmpty)
         #if !os(tvOS)
-        // Le titre n'apparaît dans la barre qu'une fois l'en-tête dépassé ; sur Apple TV, il s'écrirait
-        // en grand sur l'en-tête, comme nulle part sur l'accueil.
-        .titleAfterHeader("Découvrir")
-        .floatingBack(false)
-        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
-        // Mes demandes, en haut à droite.
-        .toolbar {
-            // Sur iPad et Mac, « Mes demandes » est dans la barre latérale.
-            if !Metrics.wide {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink(value: RequestsRoute()) { Image(systemName: "tray.and.arrow.down") }
-                        .accessibilityLabel("Mes demandes")
-                }
-            }
+        .rootPageHeader("Découvrir", hero: true, showsAction: !Metrics.wide) {
+            NavigationLink(value: RequestsRoute()) { Label("Mes demandes", systemImage: "tray.and.arrow.down") }
         }
+        .floatingBack(false)
         #endif
         .diskFirstTask { await load() }
         .refreshable { await load() }

@@ -285,14 +285,6 @@ extension View {
     }
 }
 
-extension Double {
-    /// « 1 h 42 » ou « 38 min ».
-    var duration: String {
-        let minutes = Int(self / 60)
-        return minutes >= 60 ? "\(minutes / 60) h \(String(format: "%02d", minutes % 60))" : "\(minutes) min"
-    }
-}
-
 /// Un rayon en attente : son titre et des cartes grises qui pulsent, à la place exacte du vrai.
 struct SkeletonShelf: View {
     var style = CardStyle.poster

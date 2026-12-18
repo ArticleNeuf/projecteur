@@ -3,16 +3,26 @@ import SwiftUI
 /// La recherche, comme dans Platine : les recherches récentes, puis ce qu'on a dans la
 /// bibliothèque, et ce qu'on peut demander à Seerr. Des squelettes dès la première lettre.
 struct SearchView: View {
-    @Environment(\.jellyfin) private var jellyfin
-    @Environment(\.seerr) private var seerr
-    @Environment(\.openItem) private var open
-    @State private var text = {
+    static let initialQuery = {
         #if DEBUG
         UserDefaults.standard.string(forKey: "debugQuery") ?? ""
         #else
         ""
         #endif
     }()
+    var searchText: Binding<String>?
+    @State private var localText = Self.initialQuery
+
+    var body: some View {
+        SearchContent(text: searchText ?? $localText)
+    }
+}
+
+private struct SearchContent: View {
+    @Binding var text: String
+    @Environment(\.jellyfin) private var jellyfin
+    @Environment(\.seerr) private var seerr
+    @Environment(\.openItem) private var open
     @State private var results: [Item] = []
     @State private var requestable: [SeerrMedia] = []
     /// Les acteurs, réalisateurs et studios du catalogue : on ouvre leur fiche, on peut les suivre.
@@ -21,8 +31,8 @@ struct SearchView: View {
     @State private var loadingLibrary = false
     @State private var loadingSeerr = false
     @State private var loadingCompanies = false
-    @State private var searchError: String?
-    @State private var partialResults = false
+    @State private var libraryError: String?
+    @State private var seerrError: String?
     private var noMatches: Bool {
         results.isEmpty && requestable.isEmpty && people.isEmpty && companies.isEmpty
     }
@@ -46,7 +56,7 @@ struct SearchView: View {
         SearchPage(text: $text, prompt: "Un film, une série, un épisode…",
                    widePrompt: "Films, séries, personnes, studios…", history: history,
                    titleSize: Metrics.shelfTitle, loading: loadingLibrary || loadingSeerr || loadingCompanies,
-                   isEmpty: noMatches, error: searchError) {
+                   isEmpty: noMatches, error: libraryError ?? seerrError) {
             if !explore.isEmpty {
                 #if os(tvOS)
                 Shelf(title: "Explorer") {
@@ -69,7 +79,11 @@ struct SearchView: View {
                 #endif
             }
         } results: {
-            if partialResults, !noMatches {
+            if libraryError != nil, !noMatches {
+                Label("Impossible de vérifier les titres de votre bibliothèque.", systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
+            }
+            if seerrError != nil, !noMatches {
                 Label("Certains résultats Seerr sont indisponibles.", systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
             }
@@ -200,8 +214,8 @@ struct SearchView: View {
         loadingLibrary = !query.isEmpty
         loadingSeerr = !query.isEmpty && seerr != nil
         loadingCompanies = loadingSeerr
-        searchError = nil
-        partialResults = false
+        libraryError = nil
+        seerrError = nil
         results = []
         requestable = []
         people = []
@@ -222,7 +236,7 @@ struct SearchView: View {
             results = found
         } catch {
             guard !Task.isCancelled else { return }
-            searchError = error.localizedDescription
+            libraryError = error.localizedDescription
         }
         loadingLibrary = false
     }
@@ -233,15 +247,13 @@ struct SearchView: View {
             let hits = try await seerr.searchResults(query)
             guard !Task.isCancelled else { return }
             if hits.incomplete {
-                partialResults = true
-                searchError = searchError ?? "Certains résultats Seerr sont indisponibles."
+                seerrError = seerrError ?? "Certains résultats Seerr sont indisponibles."
             }
             requestable = hits.media.filter { $0.status < 5 }
             people = Array(hits.people.filter { $0.profilePath != nil }.prefix(20))
         } catch {
             guard !Task.isCancelled else { return }
-            partialResults = true
-            searchError = error.localizedDescription
+            seerrError = error.localizedDescription
         }
         loadingSeerr = false
     }
@@ -252,8 +264,7 @@ struct SearchView: View {
         guard !Task.isCancelled else { return }
         companies = Array((found?.items ?? []).prefix(10))
         if found?.incomplete != false {
-            partialResults = true
-            searchError = searchError ?? "Certains studios sont indisponibles."
+            seerrError = seerrError ?? "Certains studios sont indisponibles."
         }
         loadingCompanies = false
     }
@@ -313,20 +324,46 @@ struct RequestBadge: View {
     @Environment(\.seerr) private var seerr
     @Environment(\.openItem) private var open
     @State private var requested = false
+    @State private var sending = false
+    @State private var failure: String?
 
     var body: some View {
         let pending = requested || media.status >= 2
         Button {
             // Une série se demande saison par saison, depuis sa fiche.
             if media.kind == "tv" { return open(media) }
-            Task { if (try? await seerr?.request(media)) != nil { requested = true } }
+            request()
         } label: {
-            Image(systemName: pending ? "clock" : "plus").font(.headline).frame(width: 30, height: 30)
+            Group {
+                if sending { ProgressView() }
+                else { Image(systemName: pending ? "clock" : "plus").font(.headline) }
+            }
+            .frame(width: 30, height: 30)
         }
         .buttonStyle(.glass).pointer()
         .buttonBorderShape(.circle)
         .glassLabel()
-        .clickDisabled(pending)
-        .accessibilityLabel(pending ? "Déjà demandé" : "Demander")
+        .clickDisabled(pending || sending)
+        .accessibilityLabel(sending ? "Envoi en cours" : pending ? "Déjà demandé" : "Demander \(media.displayTitle)")
+        .alert("Demande impossible", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("Réessayer") { request() }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    private func request() {
+        guard let seerr, !sending, !requested else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                try await seerr.request(media)
+                requested = true
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
     }
 }

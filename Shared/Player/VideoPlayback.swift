@@ -19,10 +19,10 @@ final class VideoPlayback {
     private var reports: Task<Void, Never>?
     private var sending = false
 
-    init(jellyfin: Jellyfin, item: Item, playerItem: AVPlayerItem, source: MediaSource, playSession: String?,
+    init(jellyfin: Jellyfin, companions: [Jellyfin], item: Item, playerItem: AVPlayerItem, source: MediaSource, playSession: String?,
          texts: [MediaStream], audio: Int?, subtitle: Int?) {
         self.jellyfin = jellyfin
-        self.companions = Session.shared.companionClients.map(\.jellyfin)
+        self.companions = companions
         self.item = item
         self.playerItem = playerItem
         self.source = source
@@ -36,7 +36,7 @@ final class VideoPlayback {
                tick: @escaping @MainActor (Double) -> Void, end: @escaping @MainActor () -> Void) {
         // Seuls les comptes rendus attendent l'arrêt précédent. La vidéo, elle, démarre immédiatement.
         reports = previous
-        report("", at: seconds, paused: player.timeControlStatus == .paused)
+        report(.start, at: seconds, paused: player.timeControlStatus == .paused)
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
                                                       queue: .main) { time in
             MainActor.assumeIsolated { tick(time.seconds) }
@@ -50,7 +50,7 @@ final class VideoPlayback {
 
     func progress(at seconds: Double, paused: Bool) {
         guard !sending, Date().timeIntervalSince(lastReport) > 10 else { return }
-        report("/Progress", at: seconds, paused: paused)
+        report(.progress, at: seconds, paused: paused)
     }
 
     /// Retirer les observateurs immédiatement. Le dernier envoi reste ordonné même
@@ -60,11 +60,11 @@ final class VideoPlayback {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         timeObserver = nil
         endObserver = nil
-        report("/Stopped", at: player.currentTime().seconds, paused: player.timeControlStatus == .paused)
+        report(.stop, at: player.currentTime().seconds, paused: player.timeControlStatus == .paused)
         return reports
     }
 
-    private func report(_ event: String, at seconds: Double, paused: Bool) {
+    private func report(_ event: PlaybackReport.Event, at seconds: Double, paused: Bool) {
         lastReport = .now
         sending = true
         let previous = reports
@@ -72,27 +72,12 @@ final class VideoPlayback {
             await previous?.value
             defer { sending = false }
             guard jellyfin.cache.isValid else { return }
-            let ticks = (seconds.isFinite ? seconds : 0).ticks
-            let finished = event == "/Stopped" && item.runtime > 0 && seconds / item.runtime > 0.9
             let selected = await shownSubtitle(subtitle)
-            for other in companions {
-                guard jellyfin.cache.isValid else { return }
-                if finished { try? await other.setPlayed(item.id, true) }
-                else { await other.savePosition(item.id, ticks: ticks) }
-            }
-            guard jellyfin.cache.isValid else { return }
-            await jellyfin.report(event, [
-                "ItemId": item.id,
-                "MediaSourceId": source.id,
-                "PlaySessionId": playSession ?? "",
-                "PositionTicks": ticks,
-                "IsPaused": paused,
-                "CanSeek": true,
-                "PlayMethod": "Transcode",
-                "AudioStreamIndex": audio ?? source.defaultAudioStreamIndex ?? -1,
-                "SubtitleStreamIndex": selected,
-            ])
-            if event == "/Stopped", jellyfin.cache.isValid {
+            let report = PlaybackReport(event: event, itemID: item.id, sourceID: source.id,
+                                        playSession: playSession, seconds: seconds, paused: paused,
+                                        audio: audio ?? source.defaultAudioStreamIndex ?? -1, subtitle: selected)
+            await report.send(to: jellyfin, companions: companions)
+            if event == .stop, jellyfin.cache.isValid {
                 NotificationCenter.default.post(name: .playbackEnded, object: nil)
             }
         }

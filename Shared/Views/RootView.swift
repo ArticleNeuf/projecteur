@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var navigationAvatar = NavigationAvatar()
+}
+
 /// Les onglets, communs à toutes les plateformes : barre latérale sur iPad et Mac,
 /// barre latérale sur toute la hauteur sur Apple TV, comme JellyTV.
 struct RootView: View {
@@ -31,6 +35,7 @@ private struct AccountNavigation: View {
     let jellyfin: Jellyfin
     let revision: UUID
     @Environment(Session.self) private var session
+    @State private var avatar = NavigationAvatar()
     @State private var linkTask: Task<Void, Never>?
     /// `-debugTab discover` : l'onglet de départ, pour les captures.
     @State private var tab = UserDefaults.standard.string(forKey: "debugTab") ?? "home"
@@ -40,14 +45,23 @@ private struct AccountNavigation: View {
 
     var body: some View {
         navigation
+            .environment(\.navigationAvatar, avatar)
+            .task(id: revision) {
+                guard let url = session.current?.avatar, let image = await ImageLoader.image(url, pixels: 128),
+                      !Task.isCancelled, session.revision == revision else { return }
+                avatar = NavigationAvatar(image)
+            }
             .onOpenURL { open($0) }
             .onDisappear { linkTask?.cancel() }
             #if !os(tvOS)
-            // Hors ligne, ou le serveur hors d'atteinte : droit aux téléchargements.
+            // Ne quitter l’accueil et ses actions de dépannage que si une vidéo est disponible.
             .task {
-                guard await !jellyfin.isReachable(), !Task.isCancelled, session.revision == revision else { return }
+                let server = DownloadID.serverKey(jellyfin.server)
+                guard Downloads.shared.entries.contains(where: {
+                    ($0.server == nil || $0.server == server) && $0.done && $0.hasFile
+                }), await !jellyfin.isReachable(), !Task.isCancelled, session.revision == revision,
+                    tab == "home", homePath.isEmpty else { return }
                 if Metrics.wide { tab = "downloads"; return }
-                tab = "home"
                 homePath = NavigationPath([DownloadsRoute()])
             }
             #endif

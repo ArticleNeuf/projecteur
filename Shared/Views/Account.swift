@@ -9,21 +9,37 @@ struct LoginView: View {
     @State private var error: String?
     @State private var quickConnect: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
+    private enum Field { case server, username, password }
+    @FocusState private var focus: Field?
+
+    private var name: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var hasServer: Bool {
+        !["", "http://", "https://"].contains(session.server.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
 
     var body: some View {
         @Bindable var session = session
         ScrollView {
-            LoginForm("Projecteur", brand: .projecteur, subtitle: "Ton projecteur pour Jellyfin", button: "Lancer la séance",
-                      busy: busy, showsProgress: code == nil, error: error, submit: signIn) {
+            LoginForm("Projecteur", brand: .projecteur, subtitle: "Connexion à votre serveur Jellyfin", button: "Se connecter",
+                      busy: busy, canSubmit: hasServer && !name.isEmpty, showsProgress: code == nil, error: error, submit: signIn) {
                 // En ajoutant un compte, les serveurs sont déjà définis dans les réglages.
                 if session.current == nil {
                     LoginField(.server) {
-                        TextField("Serveur (http://192.168.1.10:8096)", text: $session.server)
+                        TextField("Adresse du serveur", text: $session.server, prompt: prompt("Adresse du serveur"))
+                            .focused($focus, equals: .server)
+                            .submitLabel(.next).onSubmit { focus = .username }
+                            .onChange(of: session.server) { error = nil }
                     }
                 }
-                LoginField(.username) { TextField("Utilisateur", text: $username) }
+                LoginField(.username) {
+                    TextField("Nom d’utilisateur", text: $username, prompt: prompt("Nom d’utilisateur"))
+                        .focused($focus, equals: .username)
+                        .submitLabel(.next).onSubmit { focus = .password }
+                }
                 LoginField(.password) {
-                    SecureField("Mot de passe", text: $password).onSubmit(signIn)
+                    SecureField("Mot de passe", text: $password, prompt: prompt("Mot de passe"))
+                        .focused($focus, equals: .password)
+                        .submitLabel(.go).onSubmit(signIn)
                 }
             } footer: {
                 if let code {
@@ -35,11 +51,30 @@ struct LoginView: View {
                     }
                     .padding(.top, 6)
                 } else {
-                    Button("Quick Connect", systemImage: "qrcode") {
-                        quickConnect = Task { await runAsync { try await session.quickConnect { code = $0 } }; code = nil }
+                    VStack(spacing: 12) {
+                        Button {
+                            guard hasServer else { return askForServer() }
+                            quickConnect = Task { await runAsync { try await session.quickConnect { code = $0 } }; code = nil }
+                        } label: {
+                            Label("Quick Connect", systemImage: "qrcode").frame(minHeight: 44).contentShape(.rect)
+                        }
+                        if session.current == nil, !session.accounts.isEmpty {
+                            SavedProfileButton(session.accounts, select: session.use)
+                        } else if session.current == nil {
+                            Button {
+                                focus = nil
+                                session.server = "demo"
+                                run { try await session.login(username: "demo", password: "") }
+                            } label: {
+                                Label("Essayer la démo", systemImage: "play.circle").frame(minHeight: 44).contentShape(.rect)
+                            }
+                            .opacity(hasServer ? 0 : 1)
+                            .disabled(hasServer)
+                            .accessibilityHidden(hasServer)
+                        }
                     }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.subheadline.weight(.medium))
+                    .glassLabel()
                     .disabled(busy)
                 }
             }
@@ -57,14 +92,34 @@ struct LoginView: View {
         #endif
         .scrollBounceBehavior(.basedOnSize)
         .background { EchoBackdrop(login: true).ignoresSafeArea() }
+        .onAppear {
+            if session.current == nil, session.server == "http://" { session.server = "" }
+        }
         .onDisappear { quickConnect?.cancel() }
         // Ajouté depuis les réglages : la feuille se ferme une fois connecté.
         .onChange(of: session.current) { dismiss() }
     }
 
+    private func prompt(_ title: String) -> Text? {
+        #if os(tvOS)
+        // Le fond change au focus, laisser tvOS choisir la couleur.
+        nil
+        #else
+        Text(title).foregroundColor(.white.opacity(0.74))
+        #endif
+    }
+
     private func signIn() {
-        guard !username.isEmpty, !busy else { return }
-        run { try await session.login(username: username, password: password) }
+        guard !busy else { return }
+        guard hasServer else { return askForServer() }
+        guard !name.isEmpty else { focus = .username; return }
+        focus = nil
+        run { try await session.login(username: name, password: password) }
+    }
+
+    private func askForServer() {
+        error = "Indiquez l’adresse complète de Jellyfin, par exemple http://192.168.1.10:8096."
+        if session.current == nil { focus = .server }
     }
 
     private func run(_ action: @escaping () async throws -> Void) { Task { await runAsync(action) } }
@@ -72,7 +127,10 @@ struct LoginView: View {
     private func runAsync(_ action: () async throws -> Void) async {
         busy = true
         error = nil
-        do { try await action() } catch is CancellationError {} catch { self.error = error.localizedDescription }
+        do { try await action() }
+        catch is CancellationError {}
+        catch let failure as URLError where failure.code == .badURL { askForServer() }
+        catch { self.error = error.localizedDescription }
         busy = false
     }
 }
@@ -86,8 +144,6 @@ struct SettingsView: View {
     @State private var seerrFor: Account?
     @State private var password = ""
     @State private var error: String?
-    /// « Regarder ensemble » : cocher les profils qui regardent avec le compte en cours.
-    @State private var together = Session.shared.companions.isEmpty == false
 
     var body: some View {
         SettingsPage {
@@ -109,7 +165,7 @@ struct SettingsView: View {
             if !session.hasSeerr(account), session.hasSeerrServer {
                 Button("Connecter Seerr") { password = ""; seerrFor = account }
             }
-            Button("Se déconnecter", role: .destructive) { Task { await session.remove(account) } }
+            Button("Se déconnecter", role: .destructive) { session.remove(account) }
         }
         .alert("Seerr pour \(seerrFor?.userName ?? "")", isPresented: Binding(get: { seerrFor != nil }, set: { if !$0 { seerrFor = nil } })) {
             SecureField("Mot de passe Jellyfin", text: $password)
@@ -145,69 +201,10 @@ struct SettingsView: View {
     // MARK: iPhone, iPad et Mac : des cartes, comme les Réglages du Mac
 
     @ViewBuilder private var cards: some View {
-        SettingsCard("Qui regarde ?", footer: together
-                ? "Cochez les profils qui regardent avec \(session.current?.userName ?? "vous") : la progression et le « vu » iront à chacun, le temps de la séance."
-                : "Un profil, sa bibliothèque et ses demandes.") { profiles }
+        ViewingProfiles()
         SettingsCard("Comptes") { accountRows }
         SettingsCard("Serveurs", footer: "Les mêmes pour tous les comptes : un compte ajouté donne une seule fois son identifiant et son mot de passe, valables pour les deux.") {
             servers
-        }
-    }
-
-    private func watching(_ account: Account) -> Bool { account == session.current || session.companions.contains(account) }
-
-    /// Les profils en médaillons : un clic change de profil ; ensemble, il coche ou décoche.
-    private var profiles: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ProfileStrip { side in
-                ForEach(session.accounts) { account in
-                    Button { pick(account) } label: {
-                        ProfileBubble(name: account.userName, current: watching(account), side: side) {
-                            AccountFace(account: account, side: side)
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            if together {
-                                Image(systemName: watching(account) ? "checkmark.circle.fill" : "circle")
-                                    .font(.title2)
-                                    .symbolRenderingMode(.palette)
-                                    .foregroundStyle(watching(account) ? Color.brandContent : .white.opacity(0.8), Color.echoButton)
-                                    .background(Circle().fill(Color.base100).padding(2))
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain).pointer()
-                    .clickDisabled(together && account == session.current)
-                }
-            }
-            Divider().padding(.leading, 16)
-            // Toujours là, pour qu'on le trouve ; grisé tant qu'il n'y a qu'un compte avec qui regarder.
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Label("Regarder ensemble", systemImage: "person.2.fill")
-                    if session.accounts.count < 2 {
-                        Text("Ajoutez le compte de la personne avec qui vous regardez.").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 0)
-                // Un interrupteur au bord droit, aussi sur Mac (Catalyst en ferait une case à cocher à gauche).
-                Toggle("Regarder ensemble", isOn: Binding(get: { together }, set: { on in
-                    together = on
-                    if !on { session.companions = [] }
-                }))
-                .labelsHidden()
-                .toggleStyle(.switch)
-            }
-            .clickDisabled(session.accounts.count < 2)
-            .padding(.horizontal, 16).padding(.vertical, 12)
-        }
-    }
-
-    private func pick(_ account: Account) {
-        if together {
-            guard account != session.current else { return }
-            if let index = session.companions.firstIndex(of: account) { session.companions.remove(at: index) } else { session.companions.append(account) }
-        } else if account != session.current {
-            session.use(account)
         }
     }
 
@@ -224,7 +221,7 @@ struct SettingsView: View {
                         Button("Connecter Seerr", systemImage: "link") { password = ""; seerrFor = account }
                     }
                     Button("Se déconnecter", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                        Task { await session.remove(account) }
+                        session.remove(account)
                     }
                 }
             }
@@ -291,10 +288,33 @@ struct ServersSection: View {
 }
 #endif
 
-extension Account {
+struct ViewingProfiles: View {
+    @Environment(Session.self) private var session
+    var done: (() -> Void)?
+
+    var body: some View {
+        ProfilePage(.watch, accounts: session.accounts, current: session.current, companions: session.companions,
+                    select: { lead, others in
+            #if os(tvOS)
+            TVRoot.chosen = true
+            #endif
+            if lead != session.current { session.use(lead) }
+            guard session.current == lead else { return }
+            session.setCompanions(others)
+            done?()
+        }) { account, side in
+            AccountFace(account: account, side: side)
+        }
+    }
+}
+
+extension Account: @MainActor PlaybackProfile {
+    var profileName: String { userName }
+
     /// La photo Jellyfin du compte.
     var avatar: URL? {
         guard let server = URL(string: server) else { return nil }
+        if Demo.isDemo(server) { return userId == "demo2" ? Demo.image("bbb", "Primary") : nil }
         var components = URLComponents(url: server.appending(path: "UserImage"), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "userId", value: userId)]
         return components?.url

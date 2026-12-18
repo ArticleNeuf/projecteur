@@ -13,12 +13,6 @@ struct LibraryHome: View {
             VStack(alignment: .leading, spacing: 28) {
                 #if os(tvOS)
                 Text("Bibliothèque").font(.largeTitle.bold()).padding(.horizontal, Metrics.margin)
-                #else
-                // Le titre et l'administration sur une ligne, avec de l'air au-dessus.
-                PageTitle("Bibliothèque") {
-                    if isAdmin { HeaderButton("shield", label: "Admin") { admin = true } }
-                }
-                .padding(.horizontal, Metrics.margin)
                 #endif
                 VStack(spacing: 0) {
                     NavigationLink(value: LibraryRoute(type: "Movie")) { LibraryCategory("Films", "film") }
@@ -38,9 +32,11 @@ struct LibraryHome: View {
             }
             .padding(.vertical)
         }
-        .underEmptyBar()
-        // Comme les contrôles de la discothèque dans Platine : l'administration du serveur, pour un admin.
-        .titleAfterHeader("Bibliothèque", after: 60)
+        #if !os(tvOS)
+        .rootPageHeader("Bibliothèque", showsAction: isAdmin) {
+            Button("Admin", systemImage: "shield") { admin = true }
+        }
+        #endif
         .sheet(isPresented: $admin) { AdminView() }
         .task {
             isAdmin = await jellyfin.isAdmin()
@@ -254,6 +250,10 @@ struct LibraryView: View {
                     CollectionStatus.failed("Impossible de charger la bibliothèque", description: loadError)
                 } else if loaded, empty {
                     CollectionStatus.empty("Bibliothèque vide", systemImage: "square.stack")
+                } else if display.value?.isEmpty == true {
+                    CollectionStatus.filtered { query = ""; watched = ""; genre = nil }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .focusSection()
                 } else if loaded {
                     // Grille ou sections en haut à droite ; rien à regrouper par ajout.
                     PosterGridTV(sections: display.value?.groups ?? [], size: Self.tvPoster,

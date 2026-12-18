@@ -16,19 +16,11 @@ final class Session {
     private(set) var revision = UUID()
     private(set) var cache = ProfileCache()
     var searchHistoryKey: String { cache.preferenceKey("searchHistory") }
-    @ObservationIgnored private var companionCaches: [String: ProfileCache] = [:]
-
-    private func companionCache(_ account: Account, server: URL) -> ProfileCache {
-        if let existing = companionCaches[account.id] { return existing }
-        let profile = ProfileCache(server: server, account: account.id)
-        companionCaches[account.id] = profile
-        return profile
-    }
 
     private func changeCache(_ profile: ProfileCache) {
         cache.invalidate()
-        for other in companionCaches.values { other.invalidate() }
-        companionCaches.removeAll()
+        for other in companionClients { other.jellyfin.cache.invalidate() }
+        companionClients = []
         cache = profile
         revision = profile.revision
     }
@@ -38,25 +30,32 @@ final class Session {
     private(set) var seerr: Seerr? {
         willSet { seerr?.cache.invalidate() }
     }
-    /// Les comptes qui regardent avec le compte en cours (« Ensemble », Apple TV) : la lecture
-    /// enregistre aussi leur progression et leur « vu ». Le temps d'une séance, jamais gardé.
-    var companions: [Account] = []
 
-    /// Chacun avec son client Jellyfin, à son jeton.
-    var companionClients: [(account: Account, jellyfin: Jellyfin)] {
-        companions.compactMap { account in
-            #if DEBUG
-            let token = Keychain.token(for: account.id) ?? debugToken
-            #else
-            let token = Keychain.token(for: account.id)
-            #endif
-            guard let url = URL(string: account.server), let token else { return nil }
-            return (account, Jellyfin(server: url, token: token, userId: account.userId, cache: companionCache(account, server: url)))
+    /// La sélection reste active le temps de la séance, sans être sauvegardée.
+    /// Chaque profil garde son propre client jusqu'à son retrait du groupe.
+    private(set) var companionClients: [(account: Account, jellyfin: Jellyfin)] = []
+    var companions: [Account] { companionClients.map(\.account) }
+
+    func setCompanions(_ selection: [Account]) {
+        guard let current, let server = jellyfin?.server else { return }
+        let next = Account.deduplicated(selection).filter {
+            $0.server == current.server && $0 != current && accounts.contains($0)
+        }
+        let previous = companionClients
+        for other in previous where !next.contains(other.account) {
+            other.jellyfin.cache.invalidate()
+        }
+        companionClients = next.compactMap { account in
+            if let existing = previous.first(where: { $0.account == account }) { return existing }
+            guard let token = token(for: account) else { return nil }
+            let cache = ProfileCache(server: server, account: account.id)
+            return (account, Jellyfin(server: server, token: token, userId: account.userId,
+                                      cache: cache, isCompanion: true))
         }
     }
-    /// Le champ Serveur de l'écran de connexion.
+
     /// Les serveurs, les mêmes pour tous les comptes (Comptes › Serveurs).
-    var server = UserDefaults.standard.string(forKey: "server") ?? "http://" {
+    var server = UserDefaults.standard.string(forKey: "server") ?? "" {
         didSet { UserDefaults.standard.set(server, forKey: "server") }
     }
     var seerrServer = UserDefaults.standard.string(forKey: "seerr") ?? "http://" {
@@ -86,11 +85,14 @@ final class Session {
            let user = UserDefaults.standard.string(forKey: "userId") {
             let account = Account(server: server, userId: user, userName: UserDefaults.standard.string(forKey: "userName") ?? "")
             if !accounts.contains(account) { accounts.append(account) }
-            debugToken = token
+            debugTokens[account.id] = token
             use(account)
             // `-debugCompanion Léa` : « Ensemble » avec un second compte de démo (userId demo2).
-            if let name = UserDefaults.standard.string(forKey: "debugCompanion") {
-                companions = [Account(server: server, userId: "demo2", userName: name)]
+            if jellyfin.map({ Demo.isDemo($0.server) }) == true, let name = UserDefaults.standard.string(forKey: "debugCompanion") {
+                let guest = Account(server: server, userId: "demo2", userName: name)
+                if !accounts.contains(guest) { accounts.append(guest) }
+                debugTokens[guest.id] = "demo2"
+                setCompanions([guest])
             }
         }
         #endif
@@ -101,17 +103,18 @@ final class Session {
     }
 
     #if DEBUG
-    private var debugToken: String?
+    private var debugTokens: [String: String] = [:]
     #endif
 
-    func use(_ account: Account) {
+    private func token(for account: Account) -> String? {
         #if DEBUG
-        let token = debugToken ?? Keychain.token(for: account.id)
-        #else
-        let token = Keychain.token(for: account.id)
+        if let token = debugTokens[account.id] { return token }
         #endif
-        guard let url = URL(string: account.server), let token else { return }
-        companions = []
+        return Keychain.token(for: account.id)
+    }
+
+    func use(_ account: Account) {
+        guard let url = URL(string: account.server), let token = token(for: account) else { return }
         changeCache(ProfileCache(server: url, account: account.id))
         current = account
         jellyfin = Jellyfin(server: url, token: token, userId: account.userId, cache: cache)
@@ -124,7 +127,8 @@ final class Session {
         var text = server.trimmingCharacters(in: .whitespacesAndNewlines)
         while text.hasSuffix("/") { text.removeLast() }
         if text.lowercased() == "demo" { return Demo.server }
-        guard let url = URL(string: text), url.host() != nil else { throw URLError(.badURL) }
+        guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host(), !host.isEmpty else { throw URLError(.badURL) }
         return url
     }
 
@@ -134,6 +138,7 @@ final class Session {
         let auth = try await Jellyfin(server: url).authenticate(username: username, password: password)
         guard start == revision, !Task.isCancelled else { throw CancellationError() }
         add(url, auth)
+        guard !Demo.isDemo(url) else { return }
         let active = revision
         await seerrFromServer()
         guard active == revision, !Task.isCancelled else { return }
@@ -176,27 +181,42 @@ final class Session {
         else { accounts.append(account) }
         saveAccounts()
         #if DEBUG
-        debugToken = nil
+        debugTokens[account.id] = nil
         #endif
         use(account)
     }
 
-    /// Déconnecte un compte ; si c'était le courant, passe au suivant ou revient à la connexion.
-    func remove(_ account: Account) async {
+    /// Hors ligne, laisser saisir une autre adresse même si d’autres profils sont enregistrés.
+    func logoutToLogin() {
+        guard let current else { return }
+        forget(current)
+    }
+
+    /// Depuis les réglages, passer au profil suivant s’il en reste un.
+    func remove(_ account: Account) {
+        forget(account)
+        if current == nil, let next = accounts.first { use(next) }
+    }
+
+    private func forget(_ account: Account) {
         if account == current {
-            let initial = revision
-            _ = try? await jellyfin?.data("POST", "Sessions/Logout")
-            guard initial == revision else { return }
+            // Le cache du profil va être invalidé. La révocation utilise un client éphémère
+            // avec l’ancien jeton et sa réponse ne touche jamais à la nouvelle session.
+            if let jellyfin {
+                let old = Jellyfin(server: jellyfin.server, token: jellyfin.token, userId: jellyfin.userId)
+                Task { _ = try? await old.data("POST", "Sessions/Logout") }
+            }
             current = nil
             jellyfin = nil
             seerr = nil
-            companions = []
             changeCache(ProfileCache())
             UserDefaults.standard.removeObject(forKey: "currentAccount")
             Self.groupDefaults?.removeObject(forKey: ShelfAccount.key)
         }
-        companions.removeAll { $0 == account }
-        companionCaches.removeValue(forKey: account.id)?.invalidate()
+        if companions.contains(account) { setCompanions(companions.filter { $0 != account }) }
+        #if DEBUG
+        debugTokens[account.id] = nil
+        #endif
         if let url = URL(string: account.server) {
             let profile = ProfileCache(server: url, account: account.id)
             UserDefaults.standard.removeObject(forKey: profile.preferenceKey("searchHistory"))
@@ -206,8 +226,9 @@ final class Session {
         Keychain.set(nil, for: Self.seerrKey(account.id))
         UserDefaults.standard.removeObject(forKey: Self.seerrAddressKey(account.id))
         accounts.removeAll { $0 == account }
+        if accounts.isEmpty, account.server == Demo.server.absoluteString,
+           let url = try? serverURL(), Demo.isDemo(url) { server = "" }
         saveAccounts()
-        if current == nil, let next = accounts.first { use(next) }
     }
 
     private func saveAccounts() {
@@ -345,6 +366,9 @@ enum Keychain {
     }
 
     private static let file = URL.applicationSupportDirectory.appending(path: "Projecteur/tokens")
+    #elseif DEBUG && targetEnvironment(simulator)
+    /// La séance de test sans signature reste en mémoire jusqu'à la fermeture.
+    private static var fallback: [String: String] = [:]
     #else
     private static var fallback: [String: String] { get { [:] } set {} }
     #endif

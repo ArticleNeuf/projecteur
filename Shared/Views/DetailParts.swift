@@ -43,8 +43,66 @@ struct TMDBScore: View {
     }
 }
 
+/// En grand texte, garder le bouton de lecture sur sa propre ligne.
+struct HeroActions<Content: View>: View {
+    @ViewBuilder var content: Content
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        if size >= .xxxLarge {
+            Group(subviews: content) { buttons in
+                VStack(alignment: Metrics.wide ? .leading : .center, spacing: 12) {
+                    buttons.first
+                    HStack(spacing: 12) { ForEach(buttons.dropFirst()) { $0 } }
+                }
+            }
+        } else {
+            HStack(spacing: 12) { content }
+        }
+    }
+}
+
+private struct SummaryText: View {
+    let text: String
+    let lines: Int
+    @State private var expanded = false
+    @State private var truncated = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(text)
+                .lineLimit(expanded ? nil : lines)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    if !expanded {
+                        GeometryReader { area in
+                            let visibleHeight = area.size.height
+                            Text(text).fixedSize(horizontal: false, vertical: true).hidden()
+                                .onGeometryChange(for: Bool.self) { $0.size.height > visibleHeight + 1 } action: {
+                                    truncated = $0
+                                }
+                        }
+                    }
+                }
+                .font(.callout)
+            if truncated || expanded {
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy) { expanded.toggle() }
+                } label: {
+                    Label(expanded ? "Réduire" : "Voir plus", systemImage: expanded ? "chevron.up" : "chevron.down")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain).pointer()
+            }
+        }
+    }
+}
+
 /// L'en-tête d'une fiche : l'affiche en grand, le logo ou le titre et les genres posés dessus ;
-/// puis les boutons au centre, le résumé (« PLUS » pour tout lire) et la ligne d'informations.
+/// puis les boutons au centre, le résumé et la ligne d'informations.
 struct DetailHero<Actions: View>: View {
     let poster: URL?
     let backdrop: URL?
@@ -66,7 +124,9 @@ struct DetailHero<Actions: View>: View {
     var heightRatio: CGFloat = 0.82
     @ViewBuilder var actions: Actions
 
+    #if os(tvOS)
     @State private var expanded = false
+    #endif
 
     /// Une scène du film, recadrée : l'affiche porte déjà le titre, qui doublerait le logo posé dessus.
     private var image: URL? { backdrop ?? poster }
@@ -97,68 +157,73 @@ struct DetailHero<Actions: View>: View {
     /// iPad, Mac et Apple TV, comme l'app TV : l'image en grand, et tout l'en-tête aligné en bas à
     /// gauche dessus — titre, genres, boutons, résumé et informations.
     private var wide: some View {
-        Color.clear
-            .containerRelativeFrame(.vertical) { height, _ in height * heightRatio }
-            .heroBackdrop(bleed: Self.bleed, fade: Self.fade) { Artwork(url: image).overlay { WideHeroShade() } }
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 14) {
-                    titleView
-                    if !genres.isEmpty {
-                        Text(genres.prefix(3).joined(separator: " • ")).lineLimit(1)
-                            .font(.subheadline.weight(.medium))
+        // La hauteur de l'image est un minimum. Le résumé déplié et le grand texte
+        // agrandissent la fiche au lieu de repousser le titre sous la barre de navigation.
+        ZStack(alignment: .bottomLeading) {
+            Color.clear.containerRelativeFrame(.vertical) { height, _ in height * heightRatio }
+            VStack(alignment: .leading, spacing: 14) {
+                titleView
+                if !genres.isEmpty {
+                    Text(genres.prefix(3).joined(separator: " • ")).lineLimit(1)
+                        .font(.subheadline.weight(.medium))
+                        .shadow(color: .black.opacity(0.6), radius: 6)
+                }
+                if let credit {
+                    #if os(tvOS)
+                    // Ouvre la page du réalisateur, avec le voile discret du résumé : pas un bouton.
+                    Button { openCredit?() } label: {
+                        Text(credit).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
                             .shadow(color: .black.opacity(0.6), radius: 6)
                     }
-                    if let credit {
-                        #if os(tvOS)
-                        // Ouvre la page du réalisateur, avec le voile discret du résumé : pas un bouton.
-                        Button { openCredit?() } label: {
-                            Text(credit).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
-                                .shadow(color: .black.opacity(0.6), radius: 6)
-                        }
-                        .buttonStyle(FocusTextStyle()).pointer()
-                        .disabled(openCredit == nil)
-                        #else
-                        Button { openCredit?() } label: {
-                            Text(credit).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
-                                .shadow(color: .black.opacity(0.6), radius: 6)
-                        }
-                        .buttonStyle(.plain).pointer()
-                        .disabled(openCredit == nil)
-                        #endif
+                    .buttonStyle(FocusTextStyle()).pointer()
+                    .disabled(openCredit == nil)
+                    #else
+                    Button { openCredit?() } label: {
+                        Text(credit).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                            .shadow(color: .black.opacity(0.6), radius: 6)
                     }
-                    HStack(spacing: 12) { actions }
-                        .padding(.vertical, 4)
-                    if let overview, !overview.isEmpty {
-                        #if os(tvOS)
-                        // Comme l'app TV : le résumé se sélectionne d'un voile discret et s'ouvre en entier.
-                        Button { expanded = true } label: {
-                            Text(overview).font(.callout).lineLimit(3).multilineTextAlignment(.leading)
-                                .shadow(color: .black.opacity(0.5), radius: 6)
-                        }
-                        .buttonStyle(FocusTextStyle()).pointer()
-                        .fullScreenCover(isPresented: $expanded) { infoPage }
-                        #if DEBUG
-                        // `-debugInfo YES` : la page d'informations ouverte, pour les captures.
-                        .task { if UserDefaults.standard.bool(forKey: "debugInfo") { expanded = true } }
-                        #endif
-                        #else
-                        Text(overview).font(.callout).lineLimit(expanded ? nil : 3)
-                            .shadow(color: .black.opacity(0.5), radius: 6)
-                            .onTapGesture { withAnimation { expanded.toggle() } }
-                        #endif
-                    }
-                    factsRow
+                    .buttonStyle(.plain).pointer()
+                    .disabled(openCredit == nil)
+                    #endif
                 }
-                .frame(maxWidth: 640, alignment: .leading)
-                .padding(.leading, Metrics.margin)
-                .padding(.bottom, Metrics.margin * 0.6)
+                HeroActions { actions }
+                    .padding(.vertical, 4)
+                if let overview, !overview.isEmpty {
+                    #if os(tvOS)
+                    // Comme l'app TV : le résumé se sélectionne d'un voile discret et s'ouvre en entier.
+                    Button { expanded = true } label: {
+                        Text(overview).font(.callout).lineLimit(3).multilineTextAlignment(.leading)
+                            .shadow(color: .black.opacity(0.5), radius: 6)
+                    }
+                    .buttonStyle(FocusTextStyle()).pointer()
+                    .fullScreenCover(isPresented: $expanded) { infoPage }
+                    #if DEBUG
+                    // `-debugInfo YES` : la page d'informations ouverte, pour les captures.
+                    .task { if UserDefaults.standard.bool(forKey: "debugInfo") { expanded = true } }
+                    #endif
+                    #else
+                    SummaryText(text: overview, lines: 3)
+                        .shadow(color: .black.opacity(0.5), radius: 6)
+                    #endif
+                }
+                factsRow
             }
+            .frame(maxWidth: 640, alignment: .leading)
+            #if !os(tvOS)
+            .padding(.top, 90)
+            .padding(.trailing, 16)
+            #endif
+            .padding(.leading, Metrics.margin)
+            .padding(.bottom, Metrics.margin * 0.6)
+        }
+        .heroBackdrop(bleed: Self.bleed, fade: Self.fade) { Artwork(url: image).overlay { WideHeroShade() } }
     }
 
     private var compact: some View {
         VStack(spacing: 16) {
             Artwork(url: image)
-                .containerRelativeFrame(.vertical) { height, _ in height * 0.7 }
+                .overlay { CompactHeroShade() }
+                .containerRelativeFrame(.vertical) { height, _ in height * min(heightRatio, 0.68) }
                 .mask(LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
                                      startPoint: .top, endPoint: .bottom))
                 .overlay(alignment: .bottom) {
@@ -184,24 +249,12 @@ struct DetailHero<Actions: View>: View {
                     .padding(.horizontal, Metrics.margin)
                 }
 
-            // Le bouton principal prend la place qui reste : la rangée ne dépasse jamais l'écran.
-            // À la largeur de leur texte, centrés, comme JellyTV.
-            HStack(spacing: 12) { actions }
+            HeroActions { actions }
                 .padding(.horizontal, Metrics.margin)
 
             VStack(alignment: .leading, spacing: 12) {
                 if let overview, !overview.isEmpty {
-                    HStack(alignment: .bottom, spacing: 10) {
-                        Text(overview).font(.callout).lineLimit(expanded ? nil : 2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if !expanded {
-                            Button("PLUS") { withAnimation { expanded = true } }
-                                .font(.caption.weight(.bold))
-                                .buttonStyle(.glass).pointer()
-                                .glassLabel()
-                                .controlSize(.small)
-                        }
-                    }
+                    SummaryText(text: overview, lines: 2)
                 }
                 factsRow
             }
@@ -226,11 +279,25 @@ struct DetailHero<Actions: View>: View {
             .shadow(color: .black.opacity(0.6), radius: 8)
     }
 
-    /// « 2024 • 1 h 7 [16+] [TMDB] 79 % »
     #if os(tvOS)
-    /// Toutes les informations d'un coup, comme l'app TV : l'affiche, le titre, les genres, l'année,
-    /// la durée et les notes, le réalisateur avec sa photo, puis le résumé en entier.
+    /// Le résumé complet reste accessible à la télécommande, même au-delà d'une page.
     private var infoPage: some View {
+        ScrollView {
+            information.padding(90)
+        }
+        .defaultScrollAnchor(.center, for: .alignment)
+        .scrollBounceBehavior(.basedOnSize)
+        .focusable()
+        .background {
+            ZStack {
+                Color.base100
+                Artwork(url: image).blur(radius: 70).overlay(Color.black.opacity(0.65))
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private var information: some View {
         HStack(alignment: .top, spacing: 70) {
             Artwork(url: poster)
                 .frame(width: 400, height: 600)
@@ -251,20 +318,10 @@ struct DetailHero<Actions: View>: View {
                     }
                 }
                 if let overview, !overview.isEmpty {
-                    Text(overview).font(.callout).foregroundStyle(.secondary).lineLimit(14)
+                    Text(overview).font(.callout).foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: 1050, alignment: .leading)
-        }
-        .padding(90)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            // Un fond plein dessous : le flou s'efface sur les bords et laisserait voir la fiche.
-            ZStack {
-                Color.base100
-                Artwork(url: image).blur(radius: 70).overlay(Color.black.opacity(0.65))
-            }
-            .ignoresSafeArea()
         }
     }
     #endif

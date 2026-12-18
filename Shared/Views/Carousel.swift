@@ -141,7 +141,7 @@ struct HeroLayout<Title: View, Actions: View>: View {
                         Text(overview).font(.callout).lineLimit(2)
                             .shadow(color: .black.opacity(0.6), radius: 6)
                     }
-                    HStack(spacing: 12) { actions }
+                    HeroActions { actions }
                         .padding(.top, 4)
                 }
                 .frame(maxWidth: 620, alignment: .leading)
@@ -154,6 +154,7 @@ struct HeroLayout<Title: View, Actions: View>: View {
     private var compact: some View {
         VStack(spacing: 16) {
             Artwork(url: image)
+                .overlay { CompactHeroShade() }
                 .mask(LinearGradient(stops: [.init(color: .black, location: 0.65), .init(color: .clear, location: 1)],
                                      startPoint: .top, endPoint: .bottom))
                 .frame(maxHeight: .infinity)
@@ -161,6 +162,7 @@ struct HeroLayout<Title: View, Actions: View>: View {
                     VStack(spacing: 10) {
                         heading
                     }
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, Metrics.margin)
                 }
                 .contentShape(.rect)
@@ -168,9 +170,17 @@ struct HeroLayout<Title: View, Actions: View>: View {
                 .onTapGesture(perform: open)
                 #endif
 
-            HStack(spacing: 12) { actions }
+            HeroActions { actions }
         }
         .padding(.leading, inset)
+    }
+}
+
+/// Garde les titres lisibles sur les scènes claires, y compris en grand texte.
+struct CompactHeroShade: View {
+    var body: some View {
+        LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .init(x: 0.5, y: 0.25), endPoint: .bottom)
+            .allowsHitTesting(false)
     }
 }
 

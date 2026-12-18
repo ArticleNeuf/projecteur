@@ -37,7 +37,7 @@ def excerpts():
         "DIRECTORY": method(directory, "nonisolated static func key(_ name:") + "\n" +
                      method(directory, "private static func index(_ artists:"),
         "LOGOUT": "\n".join(method(session, name) for name in
-                            ["func logoutAll(using", "func logout(ifCurrent", "func logout()"]),
+                            ["func logoutAll(using", "func logout(ifCurrent", "func logout()", "func logoutToLogin()"]),
         "REFRESH": block(coordinator, "@MainActor public final class RefreshCoordinator", "public extension View"),
         "GENRE": method(library, "private func choose(genre name:"),
     }
@@ -82,6 +82,21 @@ def main():
                         "-emit-module-path", str(folder / "Coulisse.swiftmodule"),
                         "-whole-module-optimization", "-emit-object", "-o", str(kit_object),
                         str(kit / "ProfileCache.swift"), str(kit / "LibraryDisplayStore.swift")], check=True)
+        # La seule dépendance UIKit du client Jellyfin est le décodeur des vignettes vidéo.
+        jellyfin = folder / "Jellyfin.swift"
+        source = (projecteur / "Shared/API/Jellyfin.swift").read_text()
+        jellyfin.write_text(source.replace("import UIKit", "import AppKit\ntypealias UIImage = NSImage"))
+        viewing = folder / "lecture-projecteur"
+        subprocess.run([*compiler, "-I", str(folder), str(kit_object), str(jellyfin),
+                        str(projecteur / "Shared/API/Demo.swift"),
+                        str(projecteur / "Shared/API/Seerr.swift"),
+                        str(projecteur / "Shared/API/OrderedMap.swift"),
+                        str(projecteur / "Shared/Player/PlaybackPosition.swift"),
+                        str(projecteur / "Shared/Player/PlaybackReport.swift"),
+                        str(projecteur / "Shared/Player/PlaybackCredits.swift"),
+                        str(projecteur / "Shared/Player/PlaybackSequence.swift"),
+                        str(projecteur / "Tests/ViewingChecks.swift"), "-o", str(viewing)], check=True)
+        subprocess.run([str(viewing)], cwd=folder, check=True, timeout=30)
         subprocess.run([*compiler, "-I", str(folder), str(kit_object), *map(str, files),
                         str(catalog), str(probe), "-o", str(binary)], check=True)
         subprocess.run([str(binary)], cwd=folder, check=True, timeout=30)

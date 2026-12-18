@@ -36,16 +36,43 @@ def check():
                                      r"\s*\(|\b(?:SortMenu|LazyVStack|LazyVGrid)\s*[(\{]"
                                      r"|targetEnvironment\(macCatalyst\)|\.cardButton\(\)\.pointer\(\)", view):
                 errors.append(f"{path} — vérifier le retour du réglage local {match.group()}")
+        home = views / "HomeView.swift"
+        discover = views / "SeerrViews.swift" if app == "Projecteur" else home
+        library = views / ("Browse.swift" if app == "Projecteur" else "LibraryView.swift")
+        for path in {home, discover, library}:
+            require(path, r"\.rootPageHeader\(", "placer les actions dans la barre native de Coulisse")
+        require(home, r"\bavatar\.menu\(", "utiliser le menu de compte commun")
+        require(home, r"session\.logoutToLogin\b", "permettre la déconnexion depuis l’accueil hors ligne")
+        failure = home if app == "Projecteur" else views / "Components.swift"
+        require(failure, r"\bServerUnavailable\(", "vérifier les actions communes en cas de panne")
+        profiles = (views / "Account.swift" if app == "Projecteur"
+                    else platine / "Shared/Views/ListeningProfiles.swift")
+        require(profiles, r"\bProfilePage\s*\(", "vérifier la page commune des profils")
         search = "SearchView.swift"
         require(views / search, r"\bSearchPage\s*\(", "vérifier la recherche commune")
-        library = views / ("Browse.swift" if app == "Projecteur" else "LibraryView.swift")
         for component in ("LetterGrid", "TVFilterPage"):
             require(library, rf"\b{component}\b", f"vérifier {component} dans la bibliothèque")
+    # Une configuration en verre à l'initialisation ne suffit pas si le focus
+    # ou la mise à jour des menus lui substitue ensuite un fond plein.
+    player = projecteur / "Shared/Player"
+    overlay = player / "TVPlayerOverlay.swift"
+    for path, declaration, style in [
+        (overlay, "static func player(", r"\.glass\("),
+        (overlay, "class TVPlayerOverlay:", r"TVRoundButton\("),
+        (overlay, "class TVRoundButton:", r"\.player\("),
+        (overlay, "class TVInfoPanel:", r"\.player\("),
+        (player / "TVSequenceShelf.swift", "struct TVSequenceThumbnail:", r"\.glassEffect\("),
+        (player / "PlayerController.swift", "class SkipButton:", r"\.player\("),
+    ]:
+        source = path.read_text().partition(declaration)[2].partition("\n}")[0] if path.is_file() else ""
+        require(path, style, f"vérifier le style Liquid Glass de {declaration}", source)
+        if re.search(r"\.filled\s*\(|\.baseBackgroundColor\s*=", source):
+            errors.append(f"{path} — {declaration} doit garder le verre même au focus")
     if not (coulisse / "Package.swift").is_file():
         errors.append("Placer le paquet coulisse à côté de projecteur et platine.")
     if errors:
         sys.exit("\n".join(errors))
-    print("Les quatre collections, les recherches et les bibliothèques utilisent Coulisse.", flush=True)
+    print("Les accueils, collections, profils, recherches et bibliothèques utilisent Coulisse.", flush=True)
 
 
 def revisions():

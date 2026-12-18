@@ -13,7 +13,18 @@ struct SidebarRoot: View {
     @Environment(\.jellyfin) private var jellyfin
     @Environment(\.seerr) private var seerr
     @Environment(Session.self) private var session
+    @Environment(\.navigationAvatar) private var avatar
     @State private var isAdmin = false
+    // Changer de rubrique recrée le détail. Ces valeurs restent liées à la session.
+    @State private var searchText = SearchView.initialQuery
+    @State private var paths: [String: NavigationPath] = [:]
+
+    /// La colonne qui disparaît peut encore recevoir une remise à zéro de sa pile.
+    private func path(_ section: String) -> Binding<NavigationPath> {
+        Binding(get: { paths[section] ?? NavigationPath() }) { value in
+            if page == section { paths[section] = value }
+        }
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -37,10 +48,10 @@ struct SidebarRoot: View {
 
     @ViewBuilder private var detail: some View {
         switch page {
-        case "search": Browser { SearchView() }
+        case "search": Browser(path: path("search")) { SearchView(searchText: $searchText) }
         case "discover": Browser(path: $discoverPath) { DiscoverView() }
-        case "movies": Browser { LibraryView(type: "Movie", title: "Films") }
-        case "shows": Browser { LibraryView(type: "Series", title: "Séries") }
+        case "movies": Browser(path: path("movies")) { LibraryView(type: "Movie", title: "Films") }
+        case "shows": Browser(path: path("shows")) { LibraryView(type: "Series", title: "Séries") }
         case "following": Browser { FollowingView() }
         // L'administration et les réglages ont déjà leur pile de navigation.
         case "admin": AdminView(showsDone: false)
@@ -62,9 +73,7 @@ struct SidebarRoot: View {
                       account: session.userName.isEmpty ? "Réglages" : ([session.userName] + session.companions.map(\.userName)).joined(separator: " + "),
                       accountID: "account",
                       selected: page, select: { page = $0 }) {
-            LogoImage(url: jellyfin.avatar(), maxPixels: 120) {
-                Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(Color.brand)
-            }
+            avatar.button(side: 26, together: !session.companions.isEmpty)
         }
     }
 }
@@ -80,6 +89,7 @@ struct TVRoot: View {
     @Environment(\.jellyfin) private var jellyfin
     @Environment(\.seerr) private var seerr
     @Environment(Session.self) private var session
+    @Environment(\.navigationAvatar) private var avatar
     /// Une fois par lancement : `RootView` recrée cette vue en changeant de compte.
     @State private var choosing = !TVRoot.chosen && UserDefaults.standard.string(forKey: "debugTab") == nil
 
@@ -114,8 +124,10 @@ struct TVRoot: View {
     var body: some View {
         TabView(selection: selection) {
             // En tête, comme JellyTV : qui regarde. Les réglages du compte sont au pied, derrière l'engrenage.
-            Tab(header, systemImage: session.companions.isEmpty ? "person.crop.circle" : "person.2.fill", value: "profiles") {
-                ProfilePicker { page = "home" }
+            Tab(value: "profiles") {
+                ViewingProfiles { page = "home" }
+            } label: {
+                avatar.tabLabel(header, together: !session.companions.isEmpty)
             }
             Tab(value: "search", role: .search) { Browser(path: path("search")) { SearchView() } }
             Tab("Accueil", systemImage: "house", value: "home") { Browser(path: $homePath) { HomeView() } }
@@ -140,90 +152,7 @@ struct TVRoot: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         // Au lancement, comme JellyTV et l'app TV : qui regarde ?
-        .fullScreenCover(isPresented: $choosing) { ProfilePicker { choosing = false } }
-    }
-}
-
-/// Qui regarde ? Les comptes enregistrés, en médaillons ; en choisir un ouvre son accueil.
-/// « Ensemble », à part après un trait : on coche plusieurs comptes, la lecture compte pour tous.
-struct ProfilePicker: View {
-    let done: () -> Void
-    @Environment(Session.self) private var session
-    @State private var together = false
-    @State private var picked: [Account] = []
-    @FocusState private var focused: String?
-
-    var body: some View {
-        Coulisse.ProfilePicker(together ? "Qui regarde ensemble ?" : "Qui regarde ?",
-                               instructions: together ? "Cochez les profils : la progression et le « vu » iront à chacun." : nil) {
-            ForEach(session.accounts) { account in
-                Button { together ? toggle(account) : solo(account) } label: {
-                    ProfileBubble(name: account.userName, caption: URL(string: account.server)?.host(),
-                                  current: together ? picked.contains(account) : account == session.current) {
-                        AccountFace(account: account)
-                    }
-                        .overlay(alignment: .topTrailing) {
-                            if together {
-                                Group {
-                                    if picked.contains(account) {
-                                        Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
-                                            .foregroundStyle(Color.brandContent, Color.echoButton)
-                                    } else {
-                                        Image(systemName: "circle").foregroundStyle(.white.opacity(0.8))
-                                    }
-                                }
-                                .font(.system(size: 44))
-                                .background(Circle().fill(Color.base100).padding(4))
-                            }
-                        }
-                }
-                .buttonStyle(.bubble)
-                .focused($focused, equals: account.id)
-            }
-            if session.accounts.count > 1, !together {
-                // Un trait : « Ensemble » n'est pas un compte.
-                Rectangle().fill(.white.opacity(0.2)).frame(width: 2, height: 180)
-                Button { together = true; picked = session.current.map { [$0] } ?? [] } label: {
-                    // Pas un compte : plein de la couleur de l'app, deux silhouettes, une légende.
-                    ProfileBubble(name: "Ensemble", caption: "Plusieurs profils") {
-                        ZStack {
-                            Rectangle().fill(Color.echoButton)
-                            Image(systemName: "person.2.fill").font(.system(size: 64, weight: .medium)).foregroundStyle(Color.brandContent)
-                        }
-                    }
-                }
-                .buttonStyle(.bubble)
-            }
-        }
-        .actions {
-            if together {
-                HStack(spacing: 30) {
-                    Button("Annuler") { together = false; picked = [] }
-                    Button("Regarder ensemble", systemImage: "person.2.fill") { watchTogether() }
-                        .disabled(picked.count < 2)
-                }
-            }
-        }
-        .onAppear { focused = session.current?.id }
-    }
-
-    private func toggle(_ account: Account) {
-        if let index = picked.firstIndex(of: account) { picked.remove(at: index) } else { picked.append(account) }
-    }
-
-    private func solo(_ account: Account) {
-        TVRoot.chosen = true
-        done()
-        if account != session.current { session.use(account) } else { session.companions = [] }
-    }
-
-    /// Le premier coché mène (sa bibliothèque, ses demandes) ; les autres le suivent.
-    private func watchTogether() {
-        guard let lead = picked.first else { return }
-        TVRoot.chosen = true
-        done()
-        if lead != session.current { session.use(lead) }
-        session.companions = Array(picked.dropFirst())
+        .fullScreenCover(isPresented: $choosing) { ViewingProfiles { choosing = false } }
     }
 }
 #endif
