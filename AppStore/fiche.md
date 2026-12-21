@@ -1,11 +1,11 @@
-# Projecteur — fiche App Store Connect
+# projecteur — fiche App Store Connect
 
 Bundle ID : `fr.cbrunie.projecteur` (iOS, iPadOS, Mac Catalyst et tvOS sur la même fiche, achat universel).
 L'extension Top Shelf de l'Apple TV (`fr.cbrunie.projecteur.topshelf`) part avec l'app tvOS.
 
 ## English (UK) — langue principale de la fiche
 
-- **Name** : `Projecteur` (si pris : `Projecteur for Jellyfin`)
+- **Name** : `projecteur` (si pris : `projecteur for Jellyfin`)
 - **Subtitle** (30 max) : `Your Jellyfin cinema`
 - **Copyright** : `2026 cbrunie`
 - **Support URL** : `https://github.com/cbrunie/projecteur/issues`
@@ -19,7 +19,7 @@ Your own Jellyfin cinema on iPhone, iPad, Mac and Apple TV: films and series in 
 
 **Description**
 ```
-Projecteur is a native client for Jellyfin, the media server you host yourself, and for Jellyseerr / Overseerr. Your films and series, in a clean app made for Apple devices.
+projecteur is a native client for Jellyfin, the media server you host yourself, and for Jellyseerr / Overseerr. Your films and series, in a clean app made for Apple devices.
 
 YOUR LIBRARY
 • Films and series from your Jellyfin server, with big artwork and title logos
@@ -43,9 +43,9 @@ EVERYWHERE
 • Mac
 • Apple TV, with Continue watching and Next up on the Top Shelf
 
-Projecteur requires a Jellyfin server (10.9 or later) and an account on it. Jellyseerr or Overseerr is optional, for requests. The app is currently in French.
+projecteur requires a Jellyfin server (10.9 or later) and an account on it. Jellyseerr or Overseerr is optional, for requests. The app is currently in French.
 
-Projecteur collects no data: it only talks to your servers.
+projecteur collects no data: it only talks to your servers.
 ```
 
 **Keywords** (100 max)
@@ -55,15 +55,15 @@ jellyfin,films,series,player,selfhosted,server,media,overseerr,jellyseerr,offlin
 
 **What's New**
 ```
-First release of Projecteur.
+First release of projecteur.
 ```
 
 Les notes pour la vérification ci-dessous sont déjà en anglais. Le français plus bas peut être ajouté comme seconde langue (menu de langue en haut à droite de la fiche → Français).
 
 ## Informations de l'app (version française)
 
-- **Nom** (30 max) : `Projecteur`
-  - si déjà pris : `Projecteur pour Jellyfin`
+- **Nom** (30 max) : `projecteur`
+  - si déjà pris : `projecteur pour Jellyfin`
 - **Sous-titre** (30 max) : `Ton projecteur pour Jellyfin`
 - **Catégorie principale** : Divertissement
 - **Catégorie secondaire** : Photo et vidéo
@@ -81,7 +81,7 @@ Ton propre cinéma Jellyfin sur iPhone, iPad, Mac et Apple TV : films et séries
 ## Description (4000 max)
 
 ```
-Projecteur est le client natif de Jellyfin, le serveur de films et de séries que tu héberges toi-même, et de Jellyseerr / Overseerr. Tes films et tes séries, dans une app pensée pour les appareils Apple.
+projecteur est le client natif de Jellyfin, le serveur de films et de séries que tu héberges toi-même, et de Jellyseerr / Overseerr. Tes films et tes séries, dans une app pensée pour les appareils Apple.
 
 TA BIBLIOTHÈQUE
 • Films et séries de ton serveur Jellyfin, avec les affiches en grand et les logos des titres
@@ -105,7 +105,7 @@ PARTOUT
 • Mac
 • Apple TV, avec « Reprendre » et « À suivre » sur l'écran d'accueil
 
-Projecteur nécessite un serveur Jellyfin (10.9 ou plus récent) et un compte sur ce serveur. Jellyseerr ou Overseerr est facultatif, pour les demandes. Projecteur ne collecte aucune donnée : l'app ne parle qu'à tes serveurs.
+projecteur nécessite un serveur Jellyfin (10.9 ou plus récent) et un compte sur ce serveur. Jellyseerr ou Overseerr est facultatif, pour les demandes. projecteur ne collecte aucune donnée : l'app ne parle qu'à tes serveurs.
 ```
 
 ## Mots-clés (100 max, sans espaces après les virgules)
@@ -117,7 +117,7 @@ jellyfin,films,séries,lecteur,auto-hébergé,serveur,overseerr,jellyseerr,hors 
 ## Nouveautés de cette version
 
 ```
-Première version de Projecteur.
+Première version de projecteur.
 ```
 
 ## Informations pour la vérification (App Review)
@@ -130,7 +130,7 @@ Première version de Projecteur.
 - **Notes** (en anglais, les vérificateurs lisent l'anglais) :
 
 ```
-Projecteur is a native client for Jellyfin, an open-source self-hosted media server, with optional Jellyseerr / Overseerr support. Each user connects to their own server; there is no account system run by us.
+projecteur is a native client for Jellyfin, an open-source self-hosted media server, with optional Jellyseerr / Overseerr support. Each user connects to their own server; there is no account system run by us.
 
 To review the app, use the built-in demo mode (no server needed):
 1. On the login screen, type "demo" in the "Serveur" field.
@@ -182,9 +182,9 @@ Dossier `AppStore/screenshots/` (non versionné, ce sont tes affiches) :
 Champ texte de la page tvOS (l'Apple TV ne peut pas ouvrir de lien, Apple demande le texte lui-même) :
 
 ```
-Projecteur does not collect any personal data.
+projecteur does not collect any personal data.
 
-Projecteur has no ads, analytics or third-party SDKs. The app only communicates with the Jellyfin server, and the optional Jellyseerr or Overseerr server, whose addresses you enter. Those servers belong to you or to whoever hosts them; the developer has no access to them. Artwork for titles that are not on your server is loaded from TMDB without any personal data.
+projecteur has no ads, analytics or third-party SDKs. The app only communicates with the Jellyfin server, and the optional Jellyseerr or Overseerr server, whose addresses you enter. Those servers belong to you or to whoever hosts them; the developer has no access to them. Artwork for titles that are not on your server is loaded from TMDB without any personal data.
 
 Your session token is stored in the Keychain of your Apple TV. Your preferences stay on the device and are erased when you sign out.
 

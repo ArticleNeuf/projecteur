@@ -1,9 +1,9 @@
 <h1 align="center">
-  <img src="https://raw.githubusercontent.com/Isoloir/.github/main/profile/banners/projecteur.png" width="100%" alt="Projecteur">
+  <img src="https://raw.githubusercontent.com/isoloir/.github/main/profile/banners/projecteur.png" width="100%" alt="projecteur">
 </h1>
 
 <p align="center">
-  <strong>Projecteur</strong> <samp>/pʁɔ.ʒɛk.tœʁ/</samp> · French for <em>projector</em>
+  <strong>projecteur</strong> <samp>/pʁɔ.ʒɛk.tœʁ/</samp> · French for <em>projector</em>
 </p>
 
 Watch films and series from your [Jellyfin](https://jellyfin.org/) library on iPhone, iPad, Mac or Apple TV.
@@ -30,7 +30,7 @@ Select both profiles and open a film to choose where to start.
 In **Réglages**, turn on **Regarder ensemble** and select other profiles on the same Jellyfin server.
 On Apple TV, choose **Ensemble** under **Qui regarde ?** and confirm the group.
 
-The main profile starts the stream. If viewers have different resume points, choose where to begin. Projecteur sends Jellyfin a start event, progress updates and a stop event for each profile. Switching the main profile or closing the app ends the group.
+The main profile starts the stream. If viewers have different resume points, choose where to begin. projecteur sends Jellyfin a start event, progress updates and a stop event for each profile. Switching the main profile or closing the app ends the group.
 
 ## Profiles and parental controls
 
@@ -43,7 +43,7 @@ The main profile starts the stream. If viewers have different resume points, cho
 
 Jellyfin saves playback progress for each profile in a session. Downloads stay on your device.
 You can watch your library without a request service. When you browse titles outside your library,
-Projecteur can fetch artwork from TMDB and trailer thumbnails from YouTube.
+projecteur can fetch artwork from TMDB and trailer thumbnails from YouTube.
 
 Read the [privacy policy](AppStore/privacy.md#projecteur--privacy-policy).
 
@@ -51,7 +51,7 @@ Read the [privacy policy](AppStore/privacy.md#projecteur--privacy-policy).
 
 Use Xcode 26 or later with Swift 6. The SwiftUI app targets iOS and iPadOS 26+, Mac Catalyst and tvOS 26+.
 
-Clone [Coulisse](https://github.com/Isoloir/coulisse) alongside `projecteur`. Xcode resolves the shared UI package from `../coulisse` on all platforms. Open `Projecteur.xcodeproj` or build for the iOS Simulator from `projecteur`.
+Clone [coulisse](https://github.com/isoloir/coulisse) alongside `projecteur`. Xcode resolves the shared UI package from `../coulisse` on all platforms. Open `Projecteur.xcodeproj` or build for the iOS Simulator from `projecteur`.
 
 ```sh
 xcodebuild -project Projecteur.xcodeproj -scheme Projecteur \
@@ -64,9 +64,9 @@ Background downloads require a build signed by a development team. For Apple TV,
 
 ### Shared development
 
-Use a Coulisse revision that includes `CollectionPage`, `ProfilePage`, `rootPageHeader`, `NavigationAvatar.menu`, `ServerUnavailable` and `SavedProfileButton`. Rebuild to pick up local changes.
+Use a coulisse revision that includes `CollectionPage`, `ProfilePage`, `rootPageHeader`, `NavigationAvatar.menu`, `ServerUnavailable` and `SavedProfileButton`. Rebuild to pick up local changes.
 
-To work on both apps, clone [Platine](https://github.com/Isoloir/platine) into `../platine` and open `Coulisse.xcworkspace`. From `projecteur`, run `python3 outils/verifier_coulisse.py --build` to check shared UI usage, run offline checks, test Coulisse on Mac Catalyst and build both apps for all three platforms.
+To work on both apps, clone [platine](https://github.com/isoloir/platine) into `../platine` and open `Coulisse.xcworkspace`. From `projecteur`, run `python3 outils/verifier_coulisse.py --build` to check shared UI usage, run offline checks, test coulisse on Mac Catalyst and build both apps for all three platforms.
 
 ### Project layout
 
@@ -79,7 +79,7 @@ To work on both apps, clone [Platine](https://github.com/Isoloir/platine) into `
 
 ### Playback and subtitles
 
-Projecteur uses `AVPlayer` with custom controls to play Jellyfin’s fMP4 HLS streams. Text subtitles appear as selectable WebVTT tracks. Jellyfin burns image subtitles such as PGS into the video.
+projecteur uses `AVPlayer` with custom controls to play Jellyfin’s fMP4 HLS streams. Text subtitles appear as selectable WebVTT tracks. Jellyfin burns image subtitles such as PGS into the video.
 
 Jellyfin’s WebVTT timestamp map (`X-TIMESTAMP-MAP=MPEGTS:900000`) assumes a 10-second MPEG-TS offset. fMP4 segments start at zero, so [SubtitleFix](Shared/Player/SubtitleFix.swift) rewrites HLS manifests to request WebVTT with `AddVttTimeMap=false`. For downloads via `AVAssetDownloadURLSession`, AVFoundation corrects the timing as it saves the stream.
 
@@ -106,7 +106,7 @@ For an unsigned simulator build without Keychain access, add these arguments to 
 
 ## License and credits
 
-Projecteur is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+projecteur is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
 
 The demo clips and artwork retain their Creative Commons licenses.
 See the [film credits and license terms](Demo/CREDITS.md).
@@ -114,6 +114,6 @@ See the [film credits and license terms](Demo/CREDITS.md).
 ---
 
 <p align="center">
-  <a href="https://github.com/Isoloir">Isoloir</a> &nbsp;·&nbsp; Cinema &nbsp;·&nbsp;
-  <a href="https://github.com/Isoloir/.github#readme">Manifeste</a>
+  <a href="https://github.com/isoloir">isoloir</a> &nbsp;·&nbsp; Cinema &nbsp;·&nbsp;
+  <a href="https://github.com/isoloir/.github#readme">Manifeste</a>
 </p>
