@@ -2,14 +2,16 @@
   <img src="https://raw.githubusercontent.com/Isoloir/.github/main/profile/banners/projecteur.png" width="100%" alt="Projecteur">
 </h1>
 
-<p align="center">
-  <a href="https://github.com/Isoloir">Isoloir</a> &nbsp;·&nbsp; <strong>02 · Cinema</strong>
-  <br><sub><a href="https://github.com/Isoloir/.github#readme">Manifeste</a> &nbsp;·&nbsp; <a href="LICENSE">AGPL v3</a></sub>
-</p>
+**Projecteur** <samp>/pʁɔ.ʒɛk.tœʁ/</samp> · French for *projector*
 
-**Projecteur** brings your [Jellyfin](https://jellyfin.org/) library to iPhone, iPad, Mac and Apple TV. Watch an episode together on one screen and everyone’s profile remembers where you left off.
+Watch films and series from your [Jellyfin](https://jellyfin.org/) library on iPhone, iPad, Mac or Apple TV.
+Stream over AirPlay, use Picture in Picture or download videos on iPhone, iPad and Mac for offline viewing.
 
-Stream films and series, use AirPlay or Picture in Picture, or download videos on iPhone, iPad and Mac for offline viewing. Connect Seerr, Jellyseerr or Overseerr to discover titles, request a film or season and track its arrival. Sign in with Jellyfin 10.9 or later. The app has been tested with Jellyfin 12.4 and Seerr 3.5.
+Watch together on one screen and each viewer can pick up where they left off.
+Connect Seerr, Jellyseerr or Overseerr to discover titles, request a film or season and track its arrival.
+Sign in with Jellyfin 10.9 or later. The app has been tested with Jellyfin 12.4 and Seerr 3.5.
+
+[Try the demo](#try-the-demo) · [Privacy](#where-your-data-goes) · [Build from source](#build-from-source)
 
 ## Try the demo
 
@@ -29,6 +31,14 @@ The main profile starts the stream. If viewers have different resume points, cho
 - Choose **Create a PIN** to require four digits at launch and when switching profiles. **Lock now** ends playback and keeps the account on the device.
 - Set the child’s permissions in Jellyfin first, then sign in with that account. The child can see every film, series and episode the server allows. **Kids mode** leaves server permissions unchanged and disables Seerr, shared downloads and group viewing.
 - Set a parental PIN when creating the first child profile. It protects adult profiles without a personal PIN and opens the **Parents’ area** from the child’s library, where you can turn off kids mode. These settings are local to each app and device.
+
+## Where your data goes
+
+Jellyfin saves playback progress for each profile in a session. Downloads stay on your device.
+You can watch your library without a request service. When you browse titles outside your library,
+Projecteur can fetch artwork from TMDB and trailer thumbnails from YouTube.
+
+Read the [privacy policy](AppStore/privacy.md#projecteur--privacy-policy).
 
 ## Build from source
 
@@ -93,3 +103,7 @@ Projecteur is licensed under the [GNU Affero General Public License, version 3 o
 
 The demo clips and artwork retain their Creative Commons licenses.
 See the [film credits and license terms](Demo/CREDITS.md).
+
+---
+
+[Isoloir](https://github.com/Isoloir) · 02 · Cinema · [Manifeste](https://github.com/Isoloir/.github#readme)
