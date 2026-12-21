@@ -1,10 +1,10 @@
 <h1 align="center">
-  <img src="https://raw.githubusercontent.com/ArticleNeuf/.github/main/profile/banners/projecteur.png" width="100%" alt="Projecteur">
+  <img src="https://raw.githubusercontent.com/Isoloir/.github/main/profile/banners/projecteur.png" width="100%" alt="Projecteur">
 </h1>
 
 <p align="center">
-  <a href="https://github.com/ArticleNeuf">ArticleNeuf</a> &nbsp;·&nbsp; <strong>Alinéa 02</strong>
-  <br><sub><a href="https://github.com/ArticleNeuf/.github#readme">Manifeste</a> &nbsp;·&nbsp; <a href="LICENSE">AGPL v3</a></sub>
+  <a href="https://github.com/Isoloir">Isoloir</a> &nbsp;·&nbsp; <strong>02 · Cinema</strong>
+  <br><sub><a href="https://github.com/Isoloir/.github#readme">Manifeste</a> &nbsp;·&nbsp; <a href="LICENSE">AGPL v3</a></sub>
 </p>
 
 **Projecteur** brings your [Jellyfin](https://jellyfin.org/) library to iPhone, iPad, Mac and Apple TV. Watch an episode together on one screen and everyone’s profile remembers where you left off.
@@ -34,7 +34,7 @@ The main profile starts the stream. If viewers have different resume points, cho
 
 Use Xcode 26 or later with Swift 6. The SwiftUI app targets iOS and iPadOS 26+, Mac Catalyst and tvOS 26+.
 
-Clone [Coulisse](https://github.com/ArticleNeuf/coulisse) alongside `projecteur`. Xcode resolves the shared UI package from `../coulisse` on all platforms. Open `Projecteur.xcodeproj` or build for the iOS Simulator from `projecteur`.
+Clone [Coulisse](https://github.com/Isoloir/coulisse) alongside `projecteur`. Xcode resolves the shared UI package from `../coulisse` on all platforms. Open `Projecteur.xcodeproj` or build for the iOS Simulator from `projecteur`.
 
 ```sh
 xcodebuild -project Projecteur.xcodeproj -scheme Projecteur \
@@ -49,7 +49,7 @@ Background downloads require a build signed by a development team. For Apple TV,
 
 Use a Coulisse revision that includes `CollectionPage`, `ProfilePage`, `rootPageHeader`, `NavigationAvatar.menu`, `ServerUnavailable` and `SavedProfileButton`. Rebuild to pick up local changes.
 
-To work on both apps, clone [Platine](https://github.com/ArticleNeuf/platine) into `../platine` and open `Coulisse.xcworkspace`. From `projecteur`, run `python3 outils/verifier_coulisse.py --build` to check shared UI usage, run offline checks, test Coulisse on Mac Catalyst and build both apps for all three platforms.
+To work on both apps, clone [Platine](https://github.com/Isoloir/platine) into `../platine` and open `Coulisse.xcworkspace`. From `projecteur`, run `python3 outils/verifier_coulisse.py --build` to check shared UI usage, run offline checks, test Coulisse on Mac Catalyst and build both apps for all three platforms.
 
 ### Project layout
 
