@@ -2,7 +2,9 @@
   <img src="https://raw.githubusercontent.com/Isoloir/.github/main/profile/banners/projecteur.png" width="100%" alt="Projecteur">
 </h1>
 
-**Projecteur** <samp>/pʁɔ.ʒɛk.tœʁ/</samp> · French for *projector*
+<p align="center">
+  <strong>Projecteur</strong> <samp>/pʁɔ.ʒɛk.tœʁ/</samp> · French for <em>projector</em>
+</p>
 
 Watch films and series from your [Jellyfin](https://jellyfin.org/) library on iPhone, iPad, Mac or Apple TV.
 Stream over AirPlay, use Picture in Picture or download videos on iPhone, iPad and Mac for offline viewing.
@@ -15,22 +17,27 @@ Sign in with Jellyfin 10.9 or later. The app has been tested with Jellyfin 12.4 
 
 ## Try the demo
 
-On first launch, leave the server field empty and choose **Try the demo**. You can also enter `demo` as both the server and username and leave the password blank. The demo runs locally and streams [Blender Studio excerpts](Demo/CREDITS.md) from GitHub.
+On first launch, leave the server field empty and choose **Essayer la démo**.
+The catalog runs on your device. You’ll need an internet connection to load posters and stream
+[Blender Studio clips](Demo/CREDITS.md) from GitHub.
 
-To try watching together, add `demo2` on the same server. This profile has a photo and starts 20 seconds into each clip. Select both profiles and open a film to choose where to start.
+You can also enter `demo` as both the server and username and leave the password blank.
+To try watching together, add `demo2` on the same server. This profile starts 20 seconds into each clip.
+Select both profiles and open a film to choose where to start.
 
 ## Watch together
 
-In **Settings**, turn on **Watch together** and select other profiles on the same Jellyfin server. On Apple TV, choose **Together** under **Who’s watching?** and confirm the group.
+In **Réglages**, turn on **Regarder ensemble** and select other profiles on the same Jellyfin server.
+On Apple TV, choose **Ensemble** under **Qui regarde ?** and confirm the group.
 
 The main profile starts the stream. If viewers have different resume points, choose where to begin. Projecteur sends Jellyfin a start event, progress updates and a stop event for each profile. Switching the main profile or closing the app ends the group.
 
 ## Profiles and parental controls
 
-- A single account opens automatically. With several accounts, select one and enable **Default profile** in its settings. Turn it off to choose a profile at launch.
-- Choose **Create a PIN** to require four digits at launch and when switching profiles. **Lock now** ends playback and keeps the account on the device.
-- Set the child’s permissions in Jellyfin first, then sign in with that account. The child can see every film, series and episode the server allows. **Kids mode** leaves server permissions unchanged and disables Seerr, shared downloads and group viewing.
-- Set a parental PIN when creating the first child profile. It protects adult profiles without a personal PIN and opens the **Parents’ area** from the child’s library, where you can turn off kids mode. These settings are local to each app and device.
+- A single account opens automatically. With several accounts, select one and enable **Profil par défaut** in its settings. Turn it off to choose a profile at launch.
+- Choose **Créer un code PIN** to require four digits at launch and when switching profiles. **Verrouiller maintenant** ends playback and keeps the account on the device.
+- Set the child’s permissions in Jellyfin first, then sign in with that account. The child can see every film, series and episode the server allows. Choosing **Activer le mode enfant** leaves server permissions unchanged and disables Seerr, shared downloads and group viewing.
+- Set a parental PIN when creating the first child profile. It protects adult profiles without a personal PIN and opens **Espace parents** from the child’s library, where you can turn off kids mode. These settings are local to each app and device.
 
 ## Where your data goes
 
@@ -106,4 +113,7 @@ See the [film credits and license terms](Demo/CREDITS.md).
 
 ---
 
-[Isoloir](https://github.com/Isoloir) · 02 · Cinema · [Manifeste](https://github.com/Isoloir/.github#readme)
+<p align="center">
+  <a href="https://github.com/Isoloir">Isoloir</a> &nbsp;·&nbsp; Cinema &nbsp;·&nbsp;
+  <a href="https://github.com/Isoloir/.github#readme">Manifeste</a>
+</p>
