@@ -13,7 +13,7 @@ Watch together on one screen and each viewer can pick up where they left off.
 Connect Seerr, Jellyseerr or Overseerr to discover titles, request a film or season and track its arrival.
 Sign in with Jellyfin 10.9 or later. The app has been tested with Jellyfin 12.4 and Seerr 3.5.
 
-[Try the demo](#try-the-demo) · [Privacy](#where-your-data-goes) · [Build from source](#build-from-source)
+[Demo](#try-the-demo) · [Privacy](#where-your-data-goes) · [Build from source](#build-from-source)
 
 ## Try the demo
 
